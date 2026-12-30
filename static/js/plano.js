@@ -149,12 +149,7 @@
     return a && a.texto ? a.texto : '';
   }
   function itensEstudaveis(t) {
-    const out = [];
-    (t.roteiro || []).forEach((sec) => {
-      if (sec.tipo !== 'itens') return;
-      (sec.itens || []).forEach((it) => out.push(it));
-    });
-    return out;
+    return t.subassuntos || [];
   }
   function itemEstudado(tid, itemId) {
     const r = (estado.itens[tid] || {})[itemId];
@@ -656,7 +651,7 @@
     if (dots) tags.push(dots);
     if (nota) tags.push('<span class="tag tag-nota">📝 Anotação</span>');
     if (roteiroProg.total > 0) {
-      tags.push(`<span class="tag tag-itens" title="Itens do roteiro marcados como estudados">📋 ${roteiroProg.feitos}/${roteiroProg.total} itens</span>`);
+      tags.push(`<span class="tag tag-itens" title="Sub-assuntos marcados como estudados">📋 ${roteiroProg.feitos}/${roteiroProg.total} sub-assuntos</span>`);
     }
     tags.push(`<span class="tag">🔗 ${t.fontes.length} ${t.fontes.length === 1 ? 'fonte' : 'fontes'}</span>`);
     if (status === 'estudado' && p.proxima_revisao && !vencida) tags.push(`<span class="tag">🔁 revisar em ${fmtDataCurta(p.proxima_revisao)}</span>`);
@@ -798,7 +793,7 @@
         if (card) card.classList.toggle('feito', feito);
       });
       const prog = secEl.querySelector('.roteiro-prog');
-      if (prog) prog.innerHTML = `<b>${feitos}</b> de ${total} ${total === 1 ? 'item estudado' : 'itens estudados'}`;
+      if (prog) prog.innerHTML = `<b>${feitos}</b> de ${total} ${total === 1 ? 'sub-assunto estudado' : 'sub-assuntos estudados'}`;
       const barra = secEl.querySelector('.roteiro-barra i');
       if (barra) barra.style.width = (total ? Math.round((feitos / total) * 100) : 0) + '%';
     });
@@ -827,7 +822,7 @@
       salvarEstadoLocal();
       agendarSync();
       aposMudancaEstado(tid);
-      toast(`Todos os ${total} itens estudados — ${tid} marcado como Estudado`);
+      toast(`Todos os ${total} sub-assuntos estudados — ${tid} marcado como Estudado`);
     } else if (!estudado && p.status === 'estudado' && total > 0) {
       estado.progresso[tid] = {
         topico_id: tid,
@@ -840,7 +835,7 @@
       salvarEstadoLocal();
       agendarSync();
       aposMudancaEstado(tid);
-      toast(`${tid} · Estudando (item desmarcado)`);
+      toast(`${tid} · Estudando (sub-assunto desmarcado)`);
     } else {
       aposMudancaEstado(tid);
     }
@@ -889,7 +884,7 @@
       }
     }
     const roteiro = contarItens(t);
-    if (roteiro.total) itens.push([roteiro.total, 'itens no roteiro']);
+    if (roteiro.total) itens.push([roteiro.total, 'sub-assuntos']);
     return itens.map(([v, l]) => `<div class="metrica"><b>${esc(v)}</b><span>${esc(l)}</span></div>`).join('');
   }
 
@@ -922,37 +917,42 @@
     return partes.join('');
   }
 
-  function roteiroHTML(t) {
-    return (t.roteiro || []).map((sec, si) => {
-      if (sec.tipo === 'itens') {
-        const itens = sec.itens || [];
-        const est = estado.itens[t.id] || {};
-        const feitos = itens.filter((it) => est[it.id] && est[it.id].estudado).length;
-        const total = itens.length;
-        const pct = total ? Math.round((feitos / total) * 100) : 0;
-        return `<div class="roteiro-secao" data-secao-roteiro="${si}">
-          <div class="roteiro-cab">
-            <h4>${esc(sec.titulo)}</h4>
-            <span class="roteiro-prog"><b>${feitos}</b> de ${total} ${total === 1 ? 'item estudado' : 'itens estudados'}</span>
-          </div>
-          <div class="roteiro-barra" aria-hidden="true"><i style="width:${pct}%"></i></div>
-          <div class="roteiro-itens">
-            ${itens.map((it, idx) => {
-              const feito = itemEstudado(t.id, it.id);
-              return `<div class="item-estudo${feito ? ' feito' : ''}" data-item-id="${esc(it.id)}">
-                <label class="item-check" title="${feito ? 'Desmarcar item' : 'Marcar item como estudado'}">
-                  <input type="checkbox" data-item-check="${esc(it.id)}"${feito ? ' checked' : ''} aria-label="Marcar “${esc(it.titulo)}” como estudado">
-                  <span class="item-num">${idx + 1}</span>
-                </label>
-                <div class="item-conteudo">
-                  <h5>${esc(it.titulo)}</h5>
-                  ${it.html || ''}
-                </div>
-              </div>`;
-            }).join('')}
-          </div>
-        </div>`;
-      }
+  function subassuntosHTML(t) {
+    const subs = t.subassuntos || [];
+    if (!subs.length) return '';
+    const est = estado.itens[t.id] || {};
+    const feitos = subs.filter((s) => est[s.id] && est[s.id].estudado).length;
+    const total = subs.length;
+    const pct = total ? Math.round((feitos / total) * 100) : 0;
+    const cards = subs.map((s, idx) => {
+      const feito = itemEstudado(t.id, s.id);
+      const pontos = (s.pontos || []).filter((p) => p && String(p).trim());
+      const pontosHTML = pontos.length
+        ? `<ul class="item-fatos">${pontos.map((p) => `<li>${p}</li>`).join('')}</ul>`
+        : '';
+      return `<div class="item-estudo${feito ? ' feito' : ''}" data-item-id="${esc(s.id)}">
+        <label class="item-check" title="${feito ? 'Desmarcar sub-assunto' : 'Marcar sub-assunto como estudado'}">
+          <input type="checkbox" data-item-check="${esc(s.id)}"${feito ? ' checked' : ''} aria-label="Marcar sub-assunto “${esc(s.titulo)}” como estudado">
+          <span class="item-num">${idx + 1}</span>
+        </label>
+        <div class="item-conteudo">
+          <h5>${esc(s.titulo)}</h5>
+          ${pontosHTML}
+        </div>
+      </div>`;
+    }).join('');
+    return `<div class="roteiro-secao" data-secao-roteiro="0">
+      <div class="roteiro-cab">
+        <h4>Assunto: ${esc(t.apelido || t.nome)}</h4>
+        <span class="roteiro-prog"><b>${feitos}</b> de ${total} ${total === 1 ? 'sub-assunto estudado' : 'sub-assuntos estudados'}</span>
+      </div>
+      <div class="roteiro-barra" aria-hidden="true"><i style="width:${pct}%"></i></div>
+      <div class="roteiro-itens">${cards}</div>
+    </div>`;
+  }
+
+  function estudoObsHTML(t) {
+    return (t.estudo_obs || []).map((sec) => {
       const cls = sec.tipo === 'alerta' ? ' roteiro-alerta' : '';
       return `<div class="roteiro-secao roteiro-texto${cls}">
         <h4>${esc(sec.titulo)}</h4>
@@ -1007,6 +1007,12 @@
         ${editalTxt}
       </div>
 
+      <div class="det-bloco cont">
+        <h3>📋 Sub-assuntos para estudar</h3>
+        ${(t.subassuntos && t.subassuntos.length) ? subassuntosHTML(t) : htmlBlocos(t)}
+        ${(t.estudo_obs && t.estudo_obs.length) ? `<div class="estudo-obs">${estudoObsHTML(t)}</div>` : ''}
+      </div>
+
       ${praticaHTML(t)}
 
       <div class="det-bloco prog" id="blocoProgresso" aria-live="polite"></div>
@@ -1018,11 +1024,6 @@
           <span class="anot-status" id="anotStatus">As anotações são salvas automaticamente neste navegador e sincronizadas na sua conta.</span>
           <span class="anot-acoes"><span id="anotContador">0/20000</span> <button class="btn btn-mini btn-fantasma" id="btnSalvarNota" type="button">Salvar agora</button></span>
         </div>
-      </div>
-
-      <div class="det-bloco cont">
-        <h3>📖 Roteiro de estudo</h3>
-        ${(t.roteiro && t.roteiro.length) ? roteiroHTML(t) : htmlBlocos(t)}
       </div>
 
       <div class="det-bloco fontes">
@@ -1382,7 +1383,7 @@
 
     html.push(`<div class="guia-card larga"><h3><span class="g-ic">🔗</span> Links úteis e como usar o app</h3>
       <div class="guia-links">${g.links.map((l) => `<a class="guia-link" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${esc(l.titulo)} <span>↗</span></a>`).join('')}</div>
-      <p class="aviso" style="margin-top:12px"><b>Como usar:</b> (1) filtre por <b>Tier A</b> e estude um assunto por vez; (2) marque cada <b>item do roteiro</b> conforme estuda — ao concluir todos, o assunto vira <b>Estudado</b> automaticamente; avalie de 1 a 5 o quanto entendeu; (3) escreva suas anotações — elas são salvas automaticamente; (4) use as <b>fontes de estudo</b> de cada assunto (links oficiais, leis, manuais e artigos) e o botão <b>Praticar questões</b> para treinar as questões AOCP e o reforço no banco geral; (5) acompanhe as revisões sugeridas e o <b>Cronograma</b> de 14 semanas; (6) exporte um backup em JSON quando quiser.</p>
+      <p class="aviso" style="margin-top:12px"><b>Como usar:</b> (1) filtre por <b>Tier A</b> e estude um assunto por vez; (2) marque cada <b>sub-assunto</b> conforme estuda — ao concluir todos, o assunto vira <b>Estudado</b> automaticamente; avalie de 1 a 5 o quanto entendeu; (3) escreva suas anotações — elas são salvas automaticamente; (4) use as <b>fontes de estudo</b> de cada assunto (links oficiais, leis, manuais e artigos) e o botão <b>Praticar questões</b> para treinar as questões AOCP e o reforço no banco geral; (5) acompanhe as revisões sugeridas e o <b>Cronograma</b> de 14 semanas; (6) exporte um backup em JSON quando quiser.</p>
       <p class="aviso"><b>Dados:</b> 30 assuntos (26 itens de Conhecimentos Específicos do Anexo III + 4 disciplinas básicas) extraídos do plano; incidência do corpus AOCP de ASB (7 provas, 283 questões, 133 específicas, 2009–2016); banco geral com 15.970 questões de outras bancas + 283 questões AOCP = 16.253 questões. O seu progresso e as anotações ficam salvos neste navegador e, com login, sincronizados com a sua conta.</p></div>`);
 
     html.push('</div>');

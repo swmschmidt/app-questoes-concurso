@@ -513,6 +513,8 @@ kbd { font-family: var(--mono); font-size: 11px; background: #fff; border: 1px s
 .roteiro-alerta h4 { color: #865000; }
 .roteiro-alerta p { color: #6b4a10; }
 .tag-itens { background: var(--ok-claro); color: #0c6146; border-color: #b9e0cd; }
+.estudo-obs { margin-top: 16px; padding-top: 14px; border-top: 1px dashed var(--linha); display: flex; flex-direction: column; gap: 12px; }
+.estudo-obs .roteiro-secao { margin-bottom: 0; }
 @media (max-width: 720px) {
   .item-estudo { padding: 10px 11px; gap: 9px; }
   .item-check input[type="checkbox"] { width: 20px; height: 20px; }
