@@ -156,3 +156,10 @@ create table if not exists plano_estado (
   estado text not null,
   atualizado_em text not null
 );
+
+-- Estado do Plano de Estudos do Farmacêutico Bioquímico (412) — separado do ASB (101)
+create table if not exists plano_estado_farmaceutico (
+  usuario_id integer primary key references usuarios (id) on delete cascade,
+  estado text not null,
+  atualizado_em text not null
+);

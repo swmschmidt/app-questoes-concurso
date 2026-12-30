@@ -1,8 +1,10 @@
 /* ==========================================================================
-   Plano de Estudos — ASB 101 · Edital 545/2026 · AOCP
-   plano.js: lista/filtros de assuntos, drawer de detalhe, progresso, anotações,
-   cronograma, guia do edital e atalhos para praticar questões por assunto.
-   Persistência: localStorage (sempre) + conta do usuário (quando logado).
+   Planos de Estudos — Edital SJP 545/2026 · AOCP
+   Serve os dois cargos: ASB 101 (/plano) e Farmacêutico Bioquímico 412
+   (/farmaceutico). Lista/filtros de assuntos, drawer de detalhe, progresso,
+   anotações, cronograma, guia do edital e (no ASB) atalhos para praticar
+   questões por assunto. Persistência: localStorage (sempre, chave por cargo)
+   + conta do usuário (quando logado, tabela/API por cargo).
    ========================================================================== */
 (function () {
   'use strict';
@@ -10,8 +12,14 @@
   // ------------------------------------------------------------------ dados
   const PLANO = JSON.parse(document.getElementById('dados-plano').textContent);
   const RESUMO_PRATICA = JSON.parse((document.getElementById('dados-pratica') || {}).textContent || '{}');
-
-  const CHAVE_ESTADO_LOCAL = 'aq-asb:plano:v1';
+  const BODY = document.body;
+  const META = PLANO.meta || {};
+  const ROTA_PLANO = BODY.dataset.rotaPlano || '/plano';
+  const API_PLANO = (BODY.dataset.apiPlano || '/api/plano').replace(/\/$/, '');
+  const CHAVE_ESTADO_LOCAL = BODY.dataset.localKey || META.storage_key || 'aq-asb:plano:v1';
+  const EXPORT_APP = BODY.dataset.exportApp || META.export_app || 'Plano de Estudos ASB 101 — Edital 545/2026 (AOCP)';
+  const EXPORT_FILE = BODY.dataset.exportFile || META.export_file || 'plano_asb_backup';
+  const TEM_PRATICA = BODY.dataset.temPratica === '1' && Object.keys(RESUMO_PRATICA).length > 0;
   const INTERVALOS_REVISAO = { 1: 1, 2: 3, 3: 7, 4: 15, 5: 30 };
   const INTERVALO_REVISAO_PADRAO = 7;
 
@@ -19,6 +27,7 @@
   const POR_ID = Object.fromEntries(TOPICOS.map((t) => [t.id, t]));
   const SEMANAS = PLANO.cronograma.semanas;
   const GUIA = PLANO.guia;
+  const TEM_GAPS = TOPICOS.some((t) => t.faixa === 'gap');
 
   const STATUS_LABEL = { nao_estudado: 'Não estudado', estudando: 'Estudando', estudado: 'Estudado' };
   const STATUS_ORDEM = ['nao_estudado', 'estudando', 'estudado'];
@@ -27,7 +36,7 @@
     { id: 'A', nome: 'Tier A', classe: 'a' },
     { id: 'B', nome: 'Tier B', classe: 'b' },
     { id: 'C', nome: 'Tier C', classe: 'c' },
-    { id: 'gap', nome: 'Sem questão AOCP', classe: 'gap' },
+    ...(TEM_GAPS ? [{ id: 'gap', nome: 'Sem questão AOCP', classe: 'gap' }] : []),
     { id: 'basica', nome: 'Básicas', classe: 'basica' },
   ];
   const FAIXA_BADGE = { A: 'Tier A', B: 'Tier B', C: 'Tier C', gap: 'Sem questão AOCP', basica: 'Básica' };
@@ -272,7 +281,7 @@
     if (syncEmAndamento) { syncPendente = true; return false; }
     syncEmAndamento = true;
     try {
-      await window.AQAuth.pedirJson('/api/plano/estado', { method: 'PUT', corpo: estadoParaSalvar() });
+      await window.AQAuth.pedirJson(`${API_PLANO}/estado`, { method: 'PUT', corpo: estadoParaSalvar() });
       alteracaoPendente = false;
       statusConta();
       return true;
@@ -305,7 +314,7 @@
     if (!usuarioAtual) return;
     let remoto = { progresso: {}, anotacoes: {}, subassuntos: {} };
     try {
-      remoto = (await window.AQAuth.pedirJson('/api/plano/estado')) || {};
+      remoto = (await window.AQAuth.pedirJson(`${API_PLANO}/estado`)) || {};
     } catch (e) {
       if (e && (e.status === 401 || e.status === 403)) {
         usuarioAtual = null;
@@ -396,7 +405,7 @@
   function exportarBackup() {
     const dados = estadoParaSalvar();
     const payload = {
-      app: 'Plano de Estudos ASB 101 — Edital 545/2026 (AOCP)',
+      app: EXPORT_APP,
       exportado_em: new Date().toISOString(),
       progresso: dados.progresso,
       anotacoes: dados.anotacoes,
@@ -405,7 +414,7 @@
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `plano_asb_backup_${estado.hoje.replace(/-/g, '')}.json`;
+    a.download = `${EXPORT_FILE}_${estado.hoje.replace(/-/g, '')}.json`;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -502,7 +511,7 @@
       cards.push(`
         <div class="r-card">
           <div class="rotulo">Próximo passo</div>
-          <p class="destaque">Todos os 30 assuntos foram marcados como estudados 🎉</p>
+          <p class="destaque">Todos os ${TOPICOS.length} assuntos foram marcados como estudados 🎉</p>
           <p class="mini">Continue revisando os tópicos com revisão pendente e refaça os simulados.</p>
           <button class="btn btn-mini" type="button" data-acao-topo="aba" data-aba="cronograma">Ver cronograma →</button>
         </div>`);
@@ -1029,7 +1038,7 @@
         ${(t.estudo_obs && t.estudo_obs.length) ? `<div class="estudo-obs">${estudoObsHTML(t)}</div>` : ''}
       </div>
 
-      ${praticaHTML(t)}
+      ${TEM_PRATICA ? praticaHTML(t) : ''}
 
       <div class="det-bloco prog" id="blocoProgresso" aria-live="polite"></div>
 
@@ -1046,7 +1055,7 @@
         <h3>🔗 Fontes de estudo (${t.fontes.length})</h3>
         ${fontesHTML(t)}
         <div class="fontes-extras">${extras.join('')}</div>
-        <p class="aviso">Links abrem em nova aba. Para treinar, use os botões “Praticar questões deste assunto” no topo deste painel.</p>
+        <p class="aviso">Links abrem em nova aba. ${TEM_PRATICA ? 'Para treinar, use os botões “Praticar questões deste assunto” no topo deste painel.' : 'Este plano não tem banco de questões próprio neste app; use as fontes acima, a busca na web e o painel AOCP local indicado no Guia do edital.'}</p>
       </div>`;
   }
 
@@ -1290,23 +1299,25 @@
     let caixa;
     if (dentro) caixa = `<span>Semana atual</span><b>Semana ${dentro.semana} · ${dentro.datas}</b><small>Hoje: ${fmtData(hoje)}</small>`;
     else if (antes) caixa = `<span>O plano começa em breve</span><b>Semana 1 · ${SEMANAS[0].datas}</b><small>Hoje: ${fmtData(hoje)}</small>`;
-    else if (depois) caixa = `<span>Plano concluído</span><b>Prova: 04/04/2027</b><small>Hoje: ${fmtData(hoje)}</small>`;
+    else if (depois) caixa = `<span>Plano concluído</span><b>Prova: ${esc(META.prova_label || '04/04/2027')}</b><small>Hoje: ${fmtData(hoje)}</small>`;
     else caixa = `<span>Cronograma</span><b>14 semanas</b><small>Hoje: ${fmtData(hoje)}</small>`;
 
+    const descricaoCronograma = PLANO.cronograma.descricao || 'De 29/12/2026 a 04/04/2027 · ~12h/semana, com 67% do tempo em Conhecimentos Específicos · 6 simulados completos inéditos. Cada semana indica os assuntos do plano; clique neles para estudar, marcar progresso e anotar.';
     $('#cronogramaTopo').innerHTML = `
       <div class="crono-hero">
         <div>
           <h2>Cronograma de 14 semanas</h2>
-          <p>De 29/12/2026 a 04/04/2027 · ~12h/semana, com 67% do tempo em Conhecimentos Específicos · 6 simulados completos inéditos. Cada semana indica os assuntos do plano; clique neles para estudar, marcar progresso e anotar.</p>
+          <p>${esc(descricaoCronograma)}</p>
         </div>
         <div class="atual-box">${caixa}<small style="margin-top:6px">${s.estudados} de ${s.total} assuntos estudados no plano</small></div>
       </div>`;
 
     const rot = PLANO.cronograma.rotina;
+    const rotHeaders = rot.headers || ['Período', 'Segunda a sexta', 'Sábado', 'Domingo', 'Total'];
     $('#rotinaSemanal').innerHTML = `
       <h3>Rotina semanal padrão (≈ 12h/semana)</h3>
       <div style="overflow-x:auto"><table>
-        <thead><tr><th>Período</th><th>Segunda a sexta</th><th>Sábado</th><th>Domingo</th><th>Total</th></tr></thead>
+        <thead><tr>${rotHeaders.map((h) => `<th>${esc(h)}</th>`).join('')}</tr></thead>
         <tbody>${rot.linhas.map((l) => `<tr><td><b>${esc(l.periodo)}</b></td>${l.cells.map((c) => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody>
       </table></div>
       ${rot.notas_html.map((h) => `<p class="nota">${h}</p>`).join('')}`;
@@ -1349,15 +1360,18 @@
   function renderGuia() {
     const g = GUIA;
     const tot = g.estrutura_total;
-    const dom = TOPICOS;
     const html = [];
+    const resumoHero = g.resumo_hero || `Resumo do Edital nº 545/2026 (cargo ${META.codigo || ''} — ${META.cargo || ''}), regras de aprovação, metas, estrutura da prova e links úteis. Use como consulta rápida enquanto estuda.`;
+    const obsFases = g.observacao_fases || '';
+    const provaLabel = META.prova_label || '04/04/2027';
+    const localProva = META.local_prova || 'Curitiba/PR';
     html.push(`
       <div class="crono-hero" style="margin-bottom:16px">
         <div>
           <h2>Guia do edital</h2>
-          <p>Resumo do Edital nº 545/2026 (cargo 101 — Auxiliar de Saúde Bucal), regras de aprovação, metas, estrutura da prova e links úteis. Use como consulta rápida enquanto estuda.</p>
+          <p>${esc(resumoHero)}</p>
         </div>
-        <div class="atual-box"><span>Prova objetiva</span><b>04/04/2027 · manhã</b><small>50 questões · 100 pontos · Curitiba/PR</small></div>
+        <div class="atual-box"><span>Prova objetiva</span><b>${esc(provaLabel)}</b><small>${tot.questoes} questões · ${tot.pontos} pontos · ${esc(localProva)}</small></div>
       </div>`);
 
     html.push('<div class="guia-grid">');
@@ -1370,13 +1384,13 @@
         ${g.estrutura.map((b) => `<tr><td><b>${esc(b.disciplina)}</b></td><td class="num">${b.questoes}</td><td class="num">${b.pontos}</td><td><span class="barra-mini"><i style="width:${b.pontos}%"></i></span>${b.pontos}%</td></tr>`).join('')}
         <tr><td><b>Total</b></td><td class="num"><b>${tot.questoes}</b></td><td class="num"><b>${tot.pontos}</b></td><td>—</td></tr>
       </tbody></table>
-      <p class="aviso">Cada questão vale ${tot.pontos_por_questao} pontos e tem 5 alternativas (A–E), com apenas 1 correta. <b>Aprovação:</b> ≥ ${g.aprovacao.pontuacao_minima_objetiva} pontos e pontuação diferente de zero em todas as disciplinas. Não há discursiva nem títulos para o cargo 101.</p></div>`);
+      <p class="aviso">Cada questão vale ${tot.pontos_por_questao} pontos e tem 5 alternativas (A–E), com apenas 1 correta. <b>Aprovação:</b> ≥ ${g.aprovacao.pontuacao_minima_objetiva} pontos e pontuação diferente de zero em todas as disciplinas. ${esc(obsFases)}</p></div>`);
 
     html.push(`<div class="guia-card"><h3><span class="g-ic">⚖️</span> Regras que mudam a estratégia</h3>
       <ul class="regras">${g.regras_html.map((r) => `<li>${r}</li>`).join('')}</ul>
       <p class="aviso"><b>Desempate (item 15.3):</b> 1º) maior idade entre candidatos com 60 anos ou mais; 2º) maior nota em Conhecimentos Específicos; 3º) sorteio público.</p></div>`);
 
-    html.push(`<div class="guia-card"><h3><span class="g-ic">🧑‍⚕️</span> Atribuições do ASB (Anexo II)</h3>
+    html.push(`<div class="guia-card"><h3><span class="g-ic">🧑‍⚕️</span> ${esc(META.atribuicoes_titulo || 'Atribuições do cargo (Anexo II)')}</h3>
       <div class="quote">“${esc(g.atribuicoes)}”</div>
       <p class="aviso">Cada trecho dessas atribuições conversa com itens do Anexo III — é o melhor “sumário” do que a banca pode cobrar.</p></div>`);
 
@@ -1384,7 +1398,7 @@
       <div style="overflow-x:auto"><table><thead><tr><th>Disciplina</th><th class="num">Questões</th><th>Meta mínima (aprovado)</th><th>Meta segura (classificação)</th><th>Meta de excelência</th></tr></thead><tbody>
         ${g.metas.map((m) => `<tr><td><b>${esc(m.disciplina)}</b></td><td class="num">${esc(m.questoes)}</td><td>${esc(m.minima)}</td><td><b>${esc(m.segura)}</b></td><td>${esc(m.excelencia)}</td></tr>`).join('')}
       </tbody></table></div>
-      <p class="aviso">A meta “segura” é o alvo do plano: 15 acertos em Conhecimentos Específicos (75%) + 20 acertos nas básicas (67%) = 70 pontos.</p></div>`);
+      <p class="aviso">${esc(g.nota_metas || 'A meta “segura” é o alvo do plano.')}</p></div>`);
 
     html.push(`<div class="guia-card"><h3><span class="g-ic">🧪</span> Simulados completos</h3>
       <table><thead><tr><th>Sem.</th><th>Simulado</th><th>Meta</th><th>Depois</th></tr></thead><tbody>
@@ -1395,12 +1409,16 @@
       <table><thead><tr><th>Grupo</th><th class="num">Q</th><th class="num">% esp.</th><th class="num">Itens com questão</th></tr></thead><tbody>
         ${g.grupos.map((x) => `<tr><td>${esc(x.grupo)}</td><td class="num">${x.n}</td><td class="num">${fmtPct(x.pct_especificas)}%</td><td class="num">${x.itens_com_questoes}/${x.itens}</td></tr>`).join('')}
       </tbody></table>
-      <p class="aviso">120 questões específicas aderentes no corpus AOCP (2009–2016). 5 itens de Tier A concentram 55,6% das específicas — veja os filtros na aba Assuntos.</p></div>`);
+      <p class="aviso">${esc(g.nota_grupos || '')}</p></div>`);
 
+    const praticaTxt = TEM_PRATICA
+      ? ' e o botão <b>Praticar questões</b> para treinar as questões AOCP e o reforço no banco geral'
+      : '';
+    const comoUsar = `(1) filtre por <b>Tier A</b> e estude um assunto por vez; (2) marque cada <b>sub-assunto</b> conforme estuda — ao concluir todos, o assunto vira <b>Estudado</b> automaticamente; avalie de 1 a 5 o quanto entendeu; (3) escreva suas anotações — elas são salvas automaticamente; (4) use as <b>fontes de estudo</b> de cada assunto (links oficiais, leis, manuais e artigos)${praticaTxt}; (5) acompanhe as revisões sugeridas e o <b>Cronograma</b> de 14 semanas; (6) exporte um backup em JSON quando quiser.`;
     html.push(`<div class="guia-card larga"><h3><span class="g-ic">🔗</span> Links úteis e como usar o app</h3>
       <div class="guia-links">${g.links.map((l) => `<a class="guia-link" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${esc(l.titulo)} <span>↗</span></a>`).join('')}</div>
-      <p class="aviso" style="margin-top:12px"><b>Como usar:</b> (1) filtre por <b>Tier A</b> e estude um assunto por vez; (2) marque cada <b>sub-assunto</b> conforme estuda — ao concluir todos, o assunto vira <b>Estudado</b> automaticamente; avalie de 1 a 5 o quanto entendeu; (3) escreva suas anotações — elas são salvas automaticamente; (4) use as <b>fontes de estudo</b> de cada assunto (links oficiais, leis, manuais e artigos) e o botão <b>Praticar questões</b> para treinar as questões AOCP e o reforço no banco geral; (5) acompanhe as revisões sugeridas e o <b>Cronograma</b> de 14 semanas; (6) exporte um backup em JSON quando quiser.</p>
-      <p class="aviso"><b>Dados:</b> 30 assuntos (26 itens de Conhecimentos Específicos do Anexo III + 4 disciplinas básicas) extraídos do plano; incidência do corpus AOCP de ASB (7 provas, 283 questões, 133 específicas, 2009–2016); banco geral com 15.970 questões de outras bancas + 283 questões AOCP = 16.253 questões. O seu progresso e as anotações ficam salvos neste navegador e, com login, sincronizados com a sua conta.</p></div>`);
+      <p class="aviso" style="margin-top:12px"><b>Como usar:</b> ${comoUsar}</p>
+      <p class="aviso"><b>Dados:</b> ${g.nota_dados_app || g.nota_dados || ''}</p></div>`);
 
     html.push('</div>');
     $('#guiaConteudo').innerHTML = html.join('');
@@ -1604,7 +1622,7 @@
     const syncStatus = $('#syncStatus');
     if (syncStatus) {
       syncStatus.addEventListener('click', () => {
-        if (!usuarioAtual) window.location.href = '/entrar?voltar=' + encodeURIComponent('/plano');
+        if (!usuarioAtual) window.location.href = '/entrar?voltar=' + encodeURIComponent(ROTA_PLANO);
       });
     }
     window.addEventListener('online', () => {
@@ -1628,7 +1646,7 @@
       }
       if (alteracaoPendente && usuarioAtual && window.AQAuth && window.AQAuth.autenticado()) {
         try {
-          fetch('/api/plano/estado', {
+          fetch(`${API_PLANO}/estado`, {
             method: 'PUT', keepalive: true,
             headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${window.AQAuth.token()}` },
             body: JSON.stringify(estadoParaSalvar()),

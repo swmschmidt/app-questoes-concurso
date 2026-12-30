@@ -1,10 +1,12 @@
-"""Aplicativo de questões + Plano de Estudos para Auxiliar de Saúde Bucal.
+"""Aplicativo de questões + Planos de Estudos (ASB 101 e Farmacêutico Bioquímico 412).
 
 Roda no Fly.io em uma única máquina, com pouca memória e scale-to-zero.
-O banco de questões vem do questoes.json (payload pré-comprimido em memória); o
-catálogo (questões classificadas + tópicos) e os dados persistentes (contas,
-respostas, anotações, avaliações e estado do plano) ficam num SQLite local,
-persistido no volume /data/app.db.
+O banco de questões (ASB) vem do questoes.json (payload pré-comprimido em memória);
+os planos ficam em plano_dados/plano.json (ASB, rota /plano) e
+plano_dados/plano_farmaceutico.json (Farmacêutico, rota /farmaceutico). O catálogo
+(questões classificadas + tópicos) e os dados persistentes (contas, respostas,
+anotações, avaliações e estado dos planos — tabelas plano_estado e
+plano_estado_farmaceutico) ficam num SQLite local, persistido no volume /data/app.db.
 
 Autenticação: Firebase Auth (e-mail/senha e Google, via API REST do Identity
 Toolkit) para validar as credenciais e sessão própria com JWT de acesso +
@@ -44,6 +46,7 @@ DIRETORIO_DADOS = BASE_DIR / "dados"
 DIRETORIO_ESTATICOS = BASE_DIR / "static"
 DIRETORIO_PLANO = BASE_DIR / "plano_dados"
 ARQUIVO_PLANO = DIRETORIO_PLANO / "plano.json"
+ARQUIVO_PLANO_FARM = DIRETORIO_PLANO / "plano_farmaceutico.json"
 ARQUIVO_PLANO_QUESTOES = DIRETORIO_PLANO / "plano_questoes.json"
 ARQUIVO_SEED = DIRETORIO_DADOS / "seed.sqlite"
 ARQUIVO_SCHEMA_SQLITE = BASE_DIR / "scripts" / "schema.sqlite.sql"
@@ -114,6 +117,10 @@ VERSAO_ESTATICOS = versao_dos_estaticos()
 PLANO = json.loads(ARQUIVO_PLANO.read_text(encoding="utf-8"))
 MAPA_QUESTOES = json.loads(ARQUIVO_PLANO_QUESTOES.read_text(encoding="utf-8"))
 PLANO_POR_ID = {topico["id"]: topico for topico in PLANO["topicos"]}
+PLANO_FARM = json.loads(ARQUIVO_PLANO_FARM.read_text(encoding="utf-8"))
+PLANO_FARM_POR_ID = {topico["id"]: topico for topico in PLANO_FARM["topicos"]}
+
+
 def _disponiveis_no_payload(lista) -> int:
     return sum(1 for qid in (lista or []) if qid in IDS_VALIDOS)
 
@@ -124,6 +131,42 @@ RESUMO_PRATICA = {
         "geral": _disponiveis_no_payload(assunto.get("geral")),
     }
     for tid, assunto in MAPA_QUESTOES["assuntos"].items()
+}
+
+# Planos de estudo por cargo. Cada cargo tem o seu JSON, a sua rota, a sua API de
+# estado (sincronização da conta) e a sua tabela no SQLite. O banco de questões
+# deste app continua sendo o de ASB (a prática por assunto fica só no ASB).
+PLANOS = {
+    "asb": {
+        "cargo": "asb",
+        "rota": "/plano",
+        "api": "/api/plano",
+        "tabela": "plano_estado",
+        "plano": PLANO,
+        "por_id": PLANO_POR_ID,
+        "resumo_pratica": RESUMO_PRATICA,
+        "mapa_questoes": MAPA_QUESTOES,
+        "local_key": "aq-asb:plano:v1",
+        "export_app": "Plano de Estudos ASB 101 — Edital 545/2026 (AOCP)",
+        "export_file": "plano_asb_backup",
+        "outro_rotulo": "Farmacêutico Bioquímico (412)",
+        "outro_rota": "/farmaceutico",
+    },
+    "farmaceutico": {
+        "cargo": "farmaceutico",
+        "rota": "/farmaceutico",
+        "api": "/farmaceutico/api/plano",
+        "tabela": "plano_estado_farmaceutico",
+        "plano": PLANO_FARM,
+        "por_id": PLANO_FARM_POR_ID,
+        "resumo_pratica": {},
+        "mapa_questoes": None,
+        "local_key": "aq-far:plano:v1",
+        "export_app": "Plano de Estudos Farmacêutico Bioquímico 412 — Edital 545/2026 (AOCP)",
+        "export_file": "plano_farmaceutico_backup",
+        "outro_rotulo": "Auxiliar de Saúde Bucal (101)",
+        "outro_rota": "/plano",
+    },
 }
 
 
@@ -1470,18 +1513,19 @@ TAMANHO_MAX_ESTADO_PLANO = 400_000
 MAX_ANOTACAO_PLANO = 20_000
 
 
-def _sanitizar_estado_plano(corpo) -> dict:
+def _sanitizar_estado_plano(corpo, plano_por_id: dict | None = None) -> dict:
+    por_id = plano_por_id if plano_por_id is not None else PLANO_POR_ID
     if not isinstance(corpo, dict):
         raise ValueError("Corpo inválido.")
     progresso_bruto = corpo.get("progresso") or {}
     anotacoes_bruto = corpo.get("anotacoes") or {}
     if not isinstance(progresso_bruto, dict) or not isinstance(anotacoes_bruto, dict):
         raise ValueError("Formato inválido.")
-    if len(progresso_bruto) > len(PLANO_POR_ID) or len(anotacoes_bruto) > len(PLANO_POR_ID):
+    if len(progresso_bruto) > len(por_id) or len(anotacoes_bruto) > len(por_id):
         raise ValueError("Assuntos desconhecidos.")
     progresso = {}
     for tid, item in progresso_bruto.items():
-        if tid not in PLANO_POR_ID or not isinstance(item, dict):
+        if tid not in por_id or not isinstance(item, dict):
             continue
         status = item.get("status")
         if status not in STATUS_PLANO_VALIDOS:
@@ -1503,7 +1547,7 @@ def _sanitizar_estado_plano(corpo) -> dict:
         progresso[tid] = registro
     anotacoes = {}
     for tid, item in anotacoes_bruto.items():
-        if tid not in PLANO_POR_ID or not isinstance(item, dict):
+        if tid not in por_id or not isinstance(item, dict):
             continue
         texto = item.get("texto")
         if not isinstance(texto, str) or not texto.strip():
@@ -1518,11 +1562,11 @@ def _sanitizar_estado_plano(corpo) -> dict:
     itens_bruto = corpo.get("subassuntos") or {}
     if not isinstance(itens_bruto, dict):
         raise ValueError("Formato inválido.")
-    if len(itens_bruto) > len(PLANO_POR_ID):
+    if len(itens_bruto) > len(por_id):
         raise ValueError("Assuntos desconhecidos.")
     itens = {}
     for tid, mapa in itens_bruto.items():
-        if tid not in PLANO_POR_ID or not isinstance(mapa, dict):
+        if tid not in por_id or not isinstance(mapa, dict):
             continue
         limpo = {}
         for item_id, registro in list(mapa.items())[:100]:
@@ -1542,16 +1586,92 @@ def _sanitizar_estado_plano(corpo) -> dict:
     return estado
 
 
-@app.get("/plano")
-def pagina_plano() -> str:
+def _render_plano(cargo: str) -> str:
+    cfg = PLANOS[cargo]
+    plano = cfg["plano"]
     return render_template(
         "plano.html",
-        meta=PLANO["meta"],
-        plano_json=_json_para_script(PLANO),
-        resumo_pratica_json=_json_para_script(RESUMO_PRATICA),
+        cargo=cargo,
+        meta=plano["meta"],
+        plano_json=_json_para_script(plano),
+        resumo_pratica_json=_json_para_script(cfg["resumo_pratica"]),
+        tem_pratica=bool(cfg["resumo_pratica"]),
+        rota_plano=cfg["rota"],
+        api_plano=cfg["api"],
+        outro_rotulo=cfg["outro_rotulo"],
+        outro_rota=cfg["outro_rota"],
+        local_key=cfg["local_key"],
+        export_app=cfg["export_app"],
+        export_file=cfg["export_file"],
         versao=VERSAO_ESTATICOS,
         auth_disponivel=firebase_configurado(),
     )
+
+
+def _ler_estado_plano(cargo: str) -> Response:
+    cfg = PLANOS[cargo]
+    usuario = usuario_atual(obrigatorio=True)
+    try:
+        linhas = executar_sql(
+            f"select estado, atualizado_em from {cfg['tabela']} where usuario_id = ?",
+            (usuario["id"],),
+            buscar=True,
+            dicionario=True,
+        )
+    except Exception as erro:
+        log.warning("Falha ao ler estado do plano (%s): %s", cargo, erro)
+        return jsonify({"erro": "plano_indisponivel"}), 503
+    if not linhas:
+        return jsonify({"progresso": {}, "anotacoes": {}, "subassuntos": {}, "atualizado_em": None})
+    try:
+        estado = json.loads(linhas[0]["estado"])
+    except Exception:
+        estado = {}
+    estado["atualizado_em"] = linhas[0]["atualizado_em"]
+    estado.setdefault("progresso", {})
+    estado.setdefault("anotacoes", {})
+    estado.setdefault("subassuntos", {})
+    return jsonify(estado)
+
+
+def _salvar_estado_plano(cargo: str) -> Response:
+    cfg = PLANOS[cargo]
+    usuario = usuario_atual(obrigatorio=True)
+    corpo = request.get_json(silent=True)
+    try:
+        estado = _sanitizar_estado_plano(corpo, cfg["por_id"])
+    except ValueError as erro:
+        return jsonify({"erro": "estado_invalido", "mensagem": str(erro)}), 400
+    agora = agora_iso()
+    try:
+        executar_sql(
+            f"""
+            insert into {cfg['tabela']} (usuario_id, estado, atualizado_em)
+            values (?, ?, ?)
+            on conflict (usuario_id) do update
+              set estado = excluded.estado, atualizado_em = excluded.atualizado_em
+            """,
+            (usuario["id"], json.dumps(estado, ensure_ascii=False), agora),
+        )
+    except Exception as erro:
+        log.warning("Falha ao salvar estado do plano (%s): %s", cargo, erro)
+        return jsonify({"erro": "plano_indisponivel"}), 503
+    return jsonify({"ok": True, "atualizado_em": agora})
+
+
+@app.get("/plano")
+def pagina_plano() -> str:
+    return _render_plano("asb")
+
+
+@app.get("/farmaceutico", strict_slashes=False)
+def pagina_plano_farmaceutico() -> str:
+    return _render_plano("farmaceutico")
+
+
+@app.get("/plano-farmaceutico")
+def atalho_plano_farmaceutico() -> Response:
+    return redirect("/farmaceutico")
 
 
 @app.get("/api/plano/questoes/<assunto>")
@@ -1578,53 +1698,22 @@ def api_plano_questoes(assunto: str) -> Response:
 
 @app.get("/api/plano/estado")
 def api_plano_estado() -> Response:
-    usuario = usuario_atual(obrigatorio=True)
-    try:
-        linhas = executar_sql(
-            "select estado, atualizado_em from plano_estado where usuario_id = ?",
-            (usuario["id"],),
-            buscar=True,
-            dicionario=True,
-        )
-    except Exception as erro:
-        log.warning("Falha ao ler estado do plano: %s", erro)
-        return jsonify({"erro": "plano_indisponivel"}), 503
-    if not linhas:
-        return jsonify({"progresso": {}, "anotacoes": {}, "atualizado_em": None})
-    try:
-        estado = json.loads(linhas[0]["estado"])
-    except Exception:
-        estado = {}
-    estado["atualizado_em"] = linhas[0]["atualizado_em"]
-    estado.setdefault("progresso", {})
-    estado.setdefault("anotacoes", {})
-    estado.setdefault("subassuntos", {})
-    return jsonify(estado)
+    return _ler_estado_plano("asb")
 
 
 @app.put("/api/plano/estado")
 def api_salvar_plano_estado() -> Response:
-    usuario = usuario_atual(obrigatorio=True)
-    corpo = request.get_json(silent=True)
-    try:
-        estado = _sanitizar_estado_plano(corpo)
-    except ValueError as erro:
-        return jsonify({"erro": "estado_invalido", "mensagem": str(erro)}), 400
-    agora = agora_iso()
-    try:
-        executar_sql(
-            """
-            insert into plano_estado (usuario_id, estado, atualizado_em)
-            values (?, ?, ?)
-            on conflict (usuario_id) do update
-              set estado = excluded.estado, atualizado_em = excluded.atualizado_em
-            """,
-            (usuario["id"], json.dumps(estado, ensure_ascii=False), agora),
-        )
-    except Exception as erro:
-        log.warning("Falha ao salvar estado do plano: %s", erro)
-        return jsonify({"erro": "plano_indisponivel"}), 503
-    return jsonify({"ok": True, "atualizado_em": agora})
+    return _salvar_estado_plano("asb")
+
+
+@app.get("/farmaceutico/api/plano/estado")
+def api_plano_farmaceutico_estado() -> Response:
+    return _ler_estado_plano("farmaceutico")
+
+
+@app.put("/farmaceutico/api/plano/estado")
+def api_salvar_plano_farmaceutico_estado() -> Response:
+    return _salvar_estado_plano("farmaceutico")
 
 
 @app.get("/entrar")
