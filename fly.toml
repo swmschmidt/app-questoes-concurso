@@ -1,5 +1,5 @@
 app = "app-questoes-concurso"
-primary_region = "gru"
+primary_region = "iad"
 
 [build]
 
@@ -23,3 +23,8 @@ primary_region = "gru"
   size = "shared-cpu-1x"
   memory = "256mb"
   cpus = 1
+
+# Volume pequeno (1 GB) para o SQLite persistente (contas, respostas, anotações e plano).
+[[mounts]]
+  source = "app_questoes_data"
+  destination = "/data"

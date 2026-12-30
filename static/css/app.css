@@ -1223,3 +1223,24 @@ kbd {
     transition-duration: .001ms !important;
   }
 }
+
+/* banner do plano de estudos (modo assunto) */
+.assunto-banner {
+  display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+  margin: 0 0 18px; padding: 14px 18px; border-radius: var(--raio);
+  background: var(--superficie); border: 1px solid var(--borda); box-shadow: var(--sombra-suave);
+  border-left: 5px solid var(--primaria);
+}
+.assunto-banner-texto { display: flex; flex-direction: column; gap: 2px; min-width: 220px; }
+.assunto-banner-rotulo { font-size: 12px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--primaria); }
+.assunto-banner-texto strong { font-size: 1.05rem; color: var(--texto); }
+.assunto-banner-meta { font-size: 13px; color: var(--texto-suave); }
+.assunto-banner-acoes { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.assunto-banner-fontes { display: inline-flex; gap: 6px; flex-wrap: wrap; }
+.assunto-banner-fontes a {
+  padding: 7px 11px; border-radius: 999px; border: 1px solid var(--borda); background: var(--superficie-2);
+  color: var(--texto-suave); font-size: 12.5px; font-weight: 700; text-decoration: none; transition: var(--transicao);
+}
+.assunto-banner-fontes a:hover { border-color: var(--primaria); color: var(--primaria); }
+.assunto-banner-fontes a.ativa { background: var(--primaria); border-color: var(--primaria); color: var(--primaria-contraste); }
+@media (max-width: 640px) { .assunto-banner { padding: 12px 14px; } }

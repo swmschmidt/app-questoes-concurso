@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>{{ meta.titulo }} · Plano de Estudos</title>
+<meta name="description" content="Plano de estudos interativo para Auxiliar de Saúde Bucal (101) — Edital 545/2026, São José dos Pinhais/PR, Instituto AOCP. Foco em Conhecimentos Específicos, com prática de questões por assunto.">
+<meta name="theme-color" content="#0e7f86">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230e7f86'/%3E%3Ctext x='32' y='42' font-family='Segoe UI,Arial' font-size='26' font-weight='800' text-anchor='middle' fill='%23fff'%3EASB%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/plano.css', v=versao) }}">
+<script defer src="{{ url_for('static', filename='js/auth.js', v=versao) }}"></script>
+<script defer src="{{ url_for('static', filename='js/plano.js', v=versao) }}"></script>
+</head>
+<body>
+
+<header class="topo">
+  <div class="topo-in">
+    <div class="marca">
+      <div class="logo" aria-hidden="true">ASB<span>101</span></div>
+      <div class="marca-txt">
+        <h1>Plano de Estudos · Auxiliar de Saúde Bucal</h1>
+        <p class="sub">São José dos Pinhais/PR · Edital nº 545/2026 · Instituto AOCP · <strong>Foco em Conhecimentos Específicos</strong></p>
+      </div>
+    </div>
+    <div class="topo-progresso" title="Progresso geral do plano">
+      <div class="tp-num"><b id="tpPct">0%</b><span id="tpTxt">0 de 30 estudados</span></div>
+      <div class="barra"><i id="tpBar" style="width:0%"></i></div>
+      <div class="sync-status" id="syncStatus">💾 Salvo neste navegador</div>
+    </div>
+  </div>
+  <nav class="abas" aria-label="Seções do aplicativo">
+    <button class="aba ativa" data-aba="assuntos" type="button">Assuntos</button>
+    <button class="aba" data-aba="cronograma" type="button">Cronograma</button>
+    <button class="aba" data-aba="guia" type="button">Guia do edital</button>
+    <button class="aba-exportar" id="btnExportar" type="button" title="Baixar um backup em JSON do seu progresso e das suas anotações">Exportar dados</button>
+    <a class="aba-link" href="/">← Questões</a>
+    <a class="aba-link" href="/dashboard">📊 Painel</a>
+  </nav>
+</header>
+
+<main>
+  <!-- ============================== ASSUNTOS ============================== -->
+  <section id="aba-assuntos" class="painel-aba ativa" aria-label="Assuntos do plano">
+    <div class="resumo-topo" id="resumoTopo"></div>
+    <div class="faixas-resumo" id="faixasResumo"></div>
+
+    <div class="barra-filtros" id="barraFiltros">
+      <div class="busca-wrap">
+        <span class="busca-icone" aria-hidden="true">⌕</span>
+        <input id="fBusca" type="search" placeholder="Buscar assunto ou termo (ex.: autoclave, flúor, Lei 11.889, CPO-D)…" autocomplete="off" aria-label="Buscar assunto">
+        <button id="fBuscaLimpar" class="busca-limpar" type="button" title="Limpar busca" aria-label="Limpar busca" hidden>✕</button>
+      </div>
+      <div class="chips-filtro" id="chipsRapidos" role="group" aria-label="Filtros rápidos">
+        <button class="chip-f" data-atalho="tierA" type="button">Tier A</button>
+        <button class="chip-f" data-atalho="naoEstudados" type="button">Não estudados</button>
+        <button class="chip-f" data-atalho="revisar" type="button">Revisão pendente</button>
+        <button class="chip-f" data-atalho="gaps" type="button">Sem questão AOCP</button>
+        <button class="chip-f" data-atalho="basicas" type="button">Básicas</button>
+        <button class="chip-f" data-atalho="comAnotacao" type="button">Com anotação</button>
+      </div>
+      <div class="campos">
+        <label>Prioridade
+          <select id="fFaixa">
+            <option value="todas">Todas</option>
+            <option value="A">Tier A — núcleo duro</option>
+            <option value="B">Tier B — alto retorno</option>
+            <option value="C">Tier C — estudo enxuto</option>
+            <option value="gap">Sem questão AOCP (7 itens)</option>
+            <option value="basica">Disciplinas básicas</option>
+          </select>
+        </label>
+        <label>Grupo
+          <select id="fGrupo"><option value="todos">Todos</option></select>
+        </label>
+        <label>Status
+          <select id="fStatus">
+            <option value="todos">Todos</option>
+            <option value="nao_estudado">Não estudado</option>
+            <option value="estudando">Estudando</option>
+            <option value="estudado">Estudado</option>
+            <option value="revisao">Revisão pendente</option>
+          </select>
+        </label>
+        <label>Confiança
+          <select id="fConfianca">
+            <option value="todas">Todas</option>
+            <option value="sem">Sem avaliação</option>
+            <option value="baixa">Baixa (1–2)</option>
+            <option value="media">Média (3)</option>
+            <option value="alta">Alta (4–5)</option>
+          </select>
+        </label>
+        <label>Ordenar por
+          <select id="fOrdem">
+            <option value="prioridade">Prioridade do plano</option>
+            <option value="edital">Ordem do edital</option>
+            <option value="incidencia">Nº de questões AOCP</option>
+            <option value="nome">Nome (A–Z)</option>
+            <option value="confianca">Maior confiança</option>
+            <option value="recentes">Atualizados recentemente</option>
+          </select>
+        </label>
+        <label class="check"><input type="checkbox" id="fAnotacao"> Com anotação</label>
+        <button id="bLimpar" class="btn btn-fantasma" type="button">Limpar filtros</button>
+      </div>
+    </div>
+
+    <div class="resultado-info">
+      <span id="resultadoInfo">Carregando…</span>
+      <span class="dica-teclado">Dica: pressione <kbd>/</kbd> para buscar e <kbd>Esc</kbd> para fechar</span>
+    </div>
+
+    <div class="grade-assuntos" id="listaAssuntos"></div>
+    <div class="vazio" id="vazioAssuntos" hidden>
+      <div class="vazio-icone">🔎</div>
+      <h3>Nenhum assunto encontrado</h3>
+      <p>Tente ajustar a busca ou os filtros.</p>
+      <button class="btn btn-primario" id="bLimparVazio" type="button">Limpar filtros</button>
+    </div>
+  </section>
+
+  <!-- ============================== CRONOGRAMA ============================== -->
+  <section id="aba-cronograma" class="painel-aba" aria-label="Cronograma de 14 semanas">
+    <div id="cronogramaTopo"></div>
+    <div class="grid-crono-topo">
+      <div class="bloco-card" id="rotinaSemanal"></div>
+      <div class="bloco-card" id="marcosEdital"></div>
+    </div>
+    <div class="titulo-secao"><h2>Semanas do plano</h2><p>Clique em qualquer assunto para abrir o conteúdo, marcar o progresso, anotar e praticar questões. A semana atual fica destacada.</p></div>
+    <div class="lista-semanas" id="listaSemanas"></div>
+  </section>
+
+  <!-- ============================== GUIA ============================== -->
+  <section id="aba-guia" class="painel-aba" aria-label="Guia do edital">
+    <div id="guiaConteudo"></div>
+  </section>
+</main>
+
+<!-- ============================== DRAWER DO ASSUNTO ============================== -->
+<div id="drawerOverlay" class="drawer-overlay" hidden></div>
+<aside id="drawer" class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawerTitulo" aria-hidden="true">
+  <div class="drawer-topo">
+    <div class="drawer-tags" id="drawerTags"></div>
+    <button id="drawerFechar" class="icone-btn" type="button" aria-label="Fechar detalhes do assunto">✕</button>
+  </div>
+  <div class="drawer-corpo" id="drawerCorpo"></div>
+  <div class="drawer-rodape" id="drawerRodape"></div>
+</aside>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<footer class="rodape">
+  <div class="rodape-in">
+    <span><strong>Plano de Estudos · ASB 101</strong> — Edital nº 545/2026 (São José dos Pinhais/PR · Instituto AOCP)</span>
+    <span>Progresso e anotações salvos neste navegador e sincronizados na sua conta · <button type="button" class="link-rodape" id="btnExportarRodape">exportar backup</button></span>
+  </div>
+</footer>
+
+<script id="dados-plano" type="application/json">{{ plano_json|safe }}</script>
+<script id="dados-pratica" type="application/json">{{ resumo_pratica_json|safe }}</script>
+</body>
+</html>

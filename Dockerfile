@@ -11,11 +11,12 @@ COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app.py questoes_bank.py questoes.json ./
+COPY plano_dados ./plano_dados
 COPY templates ./templates
 COPY static ./static
 COPY scripts ./scripts
 
-RUN python scripts/gerar_payload.py
+RUN python scripts/gerar_payload.py && python scripts/gerar_banco_sqlite.py
 
 EXPOSE 8080
 

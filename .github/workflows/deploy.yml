@@ -32,7 +32,9 @@ jobs:
           python -c "import ast, pathlib; [ast.parse(pathlib.Path(p).read_text(encoding='utf-8')) for p in ('app.py','questoes_bank.py')]"
 
       - name: Gerar artefatos do banco (valida o questoes.json)
-        run: python scripts/gerar_payload.py
+        run: |
+          python scripts/gerar_payload.py
+          python scripts/gerar_banco_sqlite.py
 
       - name: Configurar Node
         uses: actions/setup-node@v4

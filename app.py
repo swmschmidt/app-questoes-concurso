@@ -1,12 +1,14 @@
-"""Aplicativo de questões para concursos de Auxiliar de Saúde Bucal.
+"""Aplicativo de questões + Plano de Estudos para Auxiliar de Saúde Bucal.
 
 Roda no Fly.io em uma única máquina, com pouca memória e scale-to-zero.
-O banco de questões vem do questoes.json (payload pré-comprimido em memória) e os
-dados persistentes ficam no Postgres do Supabase.
+O banco de questões vem do questoes.json (payload pré-comprimido em memória); o
+catálogo (questões classificadas + tópicos) e os dados persistentes (contas,
+respostas, anotações, avaliações e estado do plano) ficam num SQLite local,
+persistido no volume /data/app.db.
 
-Autenticação: Firebase Auth (e-mail/senha, via API REST do Identity Toolkit) para
-validar as credenciais e sessão própria com JWT de acesso + refresh token
-rotativo guardado em public.sessoes.
+Autenticação: Firebase Auth (e-mail/senha e Google, via API REST do Identity
+Toolkit) para validar as credenciais e sessão própria com JWT de acesso +
+refresh token rotativo guardado na tabela sessoes.
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ import logging
 import os
 import re
 import secrets
+import sqlite3
 import threading
 import time
 import unicodedata
@@ -35,28 +38,21 @@ import jwt
 
 from questoes_bank import carregar_ou_gerar
 
-try:
-    import psycopg2
-    import psycopg2.extras
-    from psycopg2 import pool as pg_pool
-except ImportError:  # pragma: no cover
-    psycopg2 = None
-    pg_pool = None
-
-try:
-    import psycopg2
-    import psycopg2.extras
-    from psycopg2 import pool as pg_pool
-except ImportError:  # pragma: no cover
-    psycopg2 = None
-    pg_pool = None
-
 BASE_DIR = Path(__file__).resolve().parent
 ARQUIVO_BANCO = BASE_DIR / "questoes.json"
 DIRETORIO_DADOS = BASE_DIR / "dados"
 DIRETORIO_ESTATICOS = BASE_DIR / "static"
+DIRETORIO_PLANO = BASE_DIR / "plano_dados"
+ARQUIVO_PLANO = DIRETORIO_PLANO / "plano.json"
+ARQUIVO_PLANO_QUESTOES = DIRETORIO_PLANO / "plano_questoes.json"
+ARQUIVO_SEED = DIRETORIO_DADOS / "seed.sqlite"
+ARQUIVO_SCHEMA_SQLITE = BASE_DIR / "scripts" / "schema.sqlite.sql"
+DIRETORIO_VOLUME = Path(os.environ.get("APP_DATA_DIR") or "/data")
+CAMINHO_BANCO_SQLITE = Path(
+    os.environ.get("APP_DB_PATH")
+    or (str(DIRETORIO_VOLUME / "app.db") if DIRETORIO_VOLUME.is_dir() else str(DIRETORIO_DADOS / "app.db"))
+)
 
-DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
 JWT_SECRET = os.environ.get("JWT_SECRET", "").strip() or "troque-este-segredo-em-producao"
 JWT_EMISSOR = "app-questoes-concurso"
 JWT_TTL_ACESSO = timedelta(minutes=30)
@@ -115,92 +111,106 @@ log.info(
 
 VERSAO_ESTATICOS = versao_dos_estaticos()
 
-_pool = None
-_pool_lock = threading.Lock()
+PLANO = json.loads(ARQUIVO_PLANO.read_text(encoding="utf-8"))
+MAPA_QUESTOES = json.loads(ARQUIVO_PLANO_QUESTOES.read_text(encoding="utf-8"))
+PLANO_POR_ID = {topico["id"]: topico for topico in PLANO["topicos"]}
+def _disponiveis_no_payload(lista) -> int:
+    return sum(1 for qid in (lista or []) if qid in IDS_VALIDOS)
 
 
-def _reiniciar_pool() -> None:
-    global _pool
-    with _pool_lock:
-        pool = _pool
-        _pool = None
-    if pool is not None:
-        try:
-            pool.closeall()
-        except Exception:
-            pass
+RESUMO_PRATICA = {
+    tid: {
+        "aocp": _disponiveis_no_payload(assunto.get("aocp")),
+        "geral": _disponiveis_no_payload(assunto.get("geral")),
+    }
+    for tid, assunto in MAPA_QUESTOES["assuntos"].items()
+}
 
 
-def _obter_pool():
-    global _pool
-    if _pool is None:
-        with _pool_lock:
-            if _pool is None:
-                _pool = pg_pool.ThreadedConnectionPool(
-                    1,
-                    3,
-                    dsn=DATABASE_URL,
-                    connect_timeout=10,
-                    application_name="app-questoes-concurso",
-                )
-    return _pool
+def agora_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def conectar_sqlite() -> sqlite3.Connection:
+    conexao = sqlite3.connect(str(CAMINHO_BANCO_SQLITE), timeout=15)
+    conexao.row_factory = sqlite3.Row
+    conexao.execute("PRAGMA busy_timeout = 15000")
+    conexao.execute("PRAGMA foreign_keys = ON")
+    return conexao
 
 
 @contextmanager
 def conexao_banco():
-    if psycopg2 is None:
-        raise RuntimeError("driver psycopg2 não instalado")
-    if not DATABASE_URL:
-        raise RuntimeError("DATABASE_URL não configurada")
+    conexao = conectar_sqlite()
+    try:
+        yield conexao
+        conexao.commit()
+    except Exception:
+        conexao.rollback()
+        raise
+    finally:
+        conexao.close()
 
-    ultimo_erro = None
-    for _ in range(2):
-        try:
-            pool = _obter_pool()
-            conexao = pool.getconn()
-        except Exception as erro:
-            ultimo_erro = erro
-            _reiniciar_pool()
-            continue
 
-        try:
-            yield conexao
+def _preparar_banco() -> None:
+    CAMINHO_BANCO_SQLITE.parent.mkdir(parents=True, exist_ok=True)
+    conexao = sqlite3.connect(str(CAMINHO_BANCO_SQLITE), timeout=30)
+    try:
+        conexao.execute("PRAGMA journal_mode = WAL")
+        conexao.execute("PRAGMA synchronous = NORMAL")
+        if ARQUIVO_SCHEMA_SQLITE.exists():
+            conexao.executescript(ARQUIVO_SCHEMA_SQLITE.read_text(encoding="utf-8"))
+        else:
+            raise RuntimeError(f"esquema SQLite não encontrado: {ARQUIVO_SCHEMA_SQLITE}")
+        sha_seed = ""
+        if ARQUIVO_SEED.exists():
+            digest = hashlib.sha256()
+            with ARQUIVO_SEED.open("rb") as arquivo:
+                for bloco in iter(lambda: arquivo.read(1024 * 1024), b""):
+                    digest.update(bloco)
+            sha_seed = digest.hexdigest()
+        registro = conexao.execute("select valor from meta where chave = 'seed_sha'").fetchone()
+        sha_atual = registro[0] if registro else None
+        if sha_seed and sha_atual != sha_seed:
+            conexao.execute("ATTACH DATABASE ? AS seed", (str(ARQUIVO_SEED),))
+            for tabela in ("questoes", "questoes_classificacao", "topicos", "subtopicos"):
+                conexao.execute(f"DELETE FROM main.{tabela}")
+                conexao.execute(f"INSERT INTO main.{tabela} SELECT * FROM seed.{tabela}")
             conexao.commit()
-            pool.putconn(conexao)
-            return
-        except (psycopg2.OperationalError, psycopg2.InterfaceError) as erro:
-            ultimo_erro = erro
-            try:
-                pool.putconn(conexao, close=True)
-            except Exception:
-                pass
-            _reiniciar_pool()
-        except Exception:
-            try:
-                conexao.rollback()
-                pool.putconn(conexao)
-            except Exception:
-                pass
-            raise
+            conexao.execute("DETACH DATABASE seed")
+            conexao.execute(
+                "insert into meta (chave, valor) values ('seed_sha', ?) "
+                "on conflict(chave) do update set valor = excluded.valor",
+                (sha_seed,),
+            )
+            conexao.commit()
+            log.info("catálogo sincronizado a partir do seed (%s)", sha_seed[:12])
+        elif not sha_seed:
+            total = conexao.execute("select count(*) from questoes").fetchone()[0]
+            if not total:
+                log.warning("seed ausente em %s e catálogo vazio; rode scripts/gerar_banco_sqlite.py", ARQUIVO_SEED)
+    finally:
+        conexao.close()
 
-    raise ultimo_erro if ultimo_erro else RuntimeError("falha desconhecida no banco")
+
+_preparar_banco()
 
 
 def executar_sql(sql: str, parametros=None, buscar: bool = False, dicionario: bool = False):
-    fabrica = psycopg2.extras.RealDictCursor if dicionario else None
     with conexao_banco() as conexao:
-        with conexao.cursor(cursor_factory=fabrica) as cursor:
-            cursor.execute(sql, parametros)
-            return cursor.fetchall() if buscar else None
+        cursor = conexao.execute(sql, tuple(parametros or ()))
+        if not buscar:
+            return None
+        linhas = cursor.fetchall()
+        return [dict(linha) for linha in linhas] if dicionario else linhas
 
 
-def executar_lote(sql: str, linhas: list, template: str | None = None, tamanho_pagina: int = 500) -> int:
+def executar_lote(sql: str, linhas: list) -> int:
     if not linhas:
         return 0
     with conexao_banco() as conexao:
-        with conexao.cursor() as cursor:
-            psycopg2.extras.execute_values(cursor, sql, linhas, template=template, page_size=tamanho_pagina)
-            return cursor.rowcount
+        cursor = conexao.executemany(sql, linhas)
+        return cursor.rowcount
 
 
 @app.get("/")
@@ -210,7 +220,7 @@ def index() -> str:
         total_questoes=TOTAL_QUESTOES,
         versao=VERSAO_ESTATICOS,
         versao_payload=VERSAO_PAYLOAD,
-        banco_disponivel=bool(DATABASE_URL and psycopg2),
+        banco_disponivel=True,
         auth_disponivel=firebase_configurado(),
     )
 
@@ -232,7 +242,7 @@ def api_questoes() -> Response:
 @app.get("/api/avaliacoes")
 def api_listar_avaliacoes() -> Response:
     try:
-        linhas = executar_sql("select questao_id, nota from public.avaliacoes", buscar=True)
+        linhas = executar_sql("select questao_id, nota from avaliacoes", buscar=True)
     except Exception as erro:
         log.warning("Falha ao ler avaliações: %s", erro)
         return jsonify({"erro": "avaliacoes_indisponiveis"}), 503
@@ -254,15 +264,16 @@ def api_salvar_avaliacao() -> Response:
         return jsonify({"erro": "nota_invalida"}), 400
 
     try:
+        agora = agora_iso()
         linhas = executar_sql(
             """
-            insert into public.avaliacoes (questao_id, nota)
-            values (%s, %s)
+            insert into avaliacoes (questao_id, nota, criado_em, atualizado_em)
+            values (?, ?, ?, ?)
             on conflict (questao_id) do update
-              set nota = excluded.nota, atualizado_em = now()
+              set nota = excluded.nota, atualizado_em = excluded.atualizado_em
             returning nota, atualizado_em
             """,
-            (questao_id, nota),
+            (questao_id, nota, agora, agora),
             buscar=True,
         )
     except Exception as erro:
@@ -270,7 +281,7 @@ def api_salvar_avaliacao() -> Response:
         return jsonify({"erro": "avaliacao_indisponivel"}), 503
 
     nota_salva, atualizado_em = linhas[0]
-    return jsonify({"questao_id": questao_id, "nota": nota_salva, "atualizado_em": atualizado_em.isoformat()})
+    return jsonify({"questao_id": questao_id, "nota": nota_salva, "atualizado_em": atualizado_em})
 
 
 @app.delete("/api/avaliacoes/<questao_id>")
@@ -280,7 +291,7 @@ def api_remover_avaliacao(questao_id: str) -> Response:
         return jsonify({"erro": "questao_desconhecida"}), 400
 
     try:
-        executar_sql("delete from public.avaliacoes where questao_id = %s", (questao_id,))
+        executar_sql("delete from avaliacoes where questao_id = ?", (questao_id,))
     except Exception as erro:
         log.warning("Falha ao remover avaliação: %s", erro)
         return jsonify({"erro": "avaliacao_indisponivel"}), 503
@@ -301,8 +312,8 @@ def api_registrar_reporte() -> Response:
 
     try:
         linhas = executar_sql(
-            "insert into public.reportes (questao_id, descricao) values (%s, %s) returning id, criado_em",
-            (questao_id, descricao or None),
+            "insert into reportes (questao_id, descricao, criado_em) values (?, ?, ?) returning id, criado_em",
+            (questao_id, descricao or None, agora_iso()),
             buscar=True,
         )
     except Exception as erro:
@@ -310,7 +321,7 @@ def api_registrar_reporte() -> Response:
         return jsonify({"erro": "reporte_indisponivel"}), 503
 
     identificador, criado_em = linhas[0]
-    return jsonify({"id": identificador, "questao_id": questao_id, "criado_em": criado_em.isoformat()}), 201
+    return jsonify({"id": identificador, "questao_id": questao_id, "criado_em": criado_em}), 201
 
 
 @app.get("/api/anotacoes")
@@ -318,7 +329,7 @@ def api_listar_anotacoes() -> Response:
     usuario = usuario_atual(obrigatorio=True)
     try:
         linhas = executar_sql(
-            "select questao_id, texto from public.anotacoes where usuario_id = %s",
+            "select questao_id, texto from anotacoes where usuario_id = ?",
             (usuario["id"],),
             buscar=True,
         )
@@ -343,15 +354,16 @@ def api_salvar_anotacao() -> Response:
         return jsonify({"erro": "anotacao_longa", "limite": TAMANHO_MAX_ANOTACAO}), 400
 
     try:
+        agora = agora_iso()
         linhas = executar_sql(
             """
-            insert into public.anotacoes (usuario_id, questao_id, texto)
-            values (%s, %s, %s)
+            insert into anotacoes (usuario_id, questao_id, texto, criado_em, atualizado_em)
+            values (?, ?, ?, ?, ?)
             on conflict (usuario_id, questao_id) do update
-              set texto = excluded.texto, atualizado_em = now()
+              set texto = excluded.texto, atualizado_em = excluded.atualizado_em
             returning texto, atualizado_em
             """,
-            (usuario["id"], questao_id, texto),
+            (usuario["id"], questao_id, texto, agora, agora),
             buscar=True,
         )
     except Exception as erro:
@@ -359,7 +371,7 @@ def api_salvar_anotacao() -> Response:
         return jsonify({"erro": "anotacao_indisponivel"}), 503
 
     texto_salvo, atualizado_em = linhas[0]
-    return jsonify({"questao_id": questao_id, "texto": texto_salvo, "atualizado_em": atualizado_em.isoformat()})
+    return jsonify({"questao_id": questao_id, "texto": texto_salvo, "atualizado_em": atualizado_em})
 
 
 @app.delete("/api/anotacoes/<questao_id>")
@@ -371,7 +383,7 @@ def api_remover_anotacao(questao_id: str) -> Response:
 
     try:
         executar_sql(
-            "delete from public.anotacoes where usuario_id = %s and questao_id = %s",
+            "delete from anotacoes where usuario_id = ? and questao_id = ?",
             (usuario["id"], questao_id),
         )
     except Exception as erro:
@@ -387,10 +399,14 @@ def api_minhas_respostas() -> Response:
     try:
         linhas = executar_sql(
             """
-            select distinct on (questao_id) questao_id, escolha, acerto
-              from public.respostas
-             where usuario_id = %s
-             order by questao_id, criado_em desc
+            select questao_id, escolha, acerto
+              from (
+                select questao_id, escolha, acerto,
+                       row_number() over (partition by questao_id order by criado_em desc, id desc) as rn
+                  from respostas
+                 where usuario_id = ?
+              )
+             where rn = 1
             """,
             (usuario["id"],),
             buscar=True,
@@ -414,8 +430,8 @@ def api_salvar_resposta() -> Response:
     escolha = str(corpo.get("escolha") or "").strip().upper()[:1] or None
     try:
         executar_sql(
-            "insert into public.respostas (usuario_id, questao_id, escolha, acerto) values (%s, %s, %s, %s)",
-            (usuario["id"], questao_id, escolha, bool(corpo.get("acerto"))),
+            "insert into respostas (usuario_id, questao_id, escolha, acerto, criado_em) values (?, ?, ?, ?, ?)",
+            (usuario["id"], questao_id, escolha, 1 if corpo.get("acerto") else 0, agora_iso()),
         )
     except Exception as erro:
         log.warning("Falha ao salvar resposta: %s", erro)
@@ -432,6 +448,7 @@ def api_importar_respostas() -> Response:
         return jsonify({"ok": True, "importadas": 0})
 
     linhas = []
+    agora = agora_iso()
     for item in itens[:LIMITE_LOTE_RESPOSTAS]:
         if not isinstance(item, dict):
             continue
@@ -439,11 +456,11 @@ def api_importar_respostas() -> Response:
         if questao_id not in IDS_VALIDOS:
             continue
         escolha = str(item.get("escolha") or "").strip().upper()[:1] or None
-        linhas.append((usuario["id"], questao_id, escolha, bool(item.get("acerto"))))
+        linhas.append((usuario["id"], questao_id, escolha, 1 if item.get("acerto") else 0, agora))
 
     try:
         importadas = executar_lote(
-            "insert into public.respostas (usuario_id, questao_id, escolha, acerto) values %s",
+            "insert into respostas (usuario_id, questao_id, escolha, acerto, criado_em) values (?, ?, ?, ?, ?)",
             linhas,
         )
     except Exception as erro:
@@ -457,88 +474,113 @@ def api_limpar_respostas() -> Response:
     usuario = usuario_atual(obrigatorio=True)
     try:
         with conexao_banco() as conexao:
-            with conexao.cursor() as cursor:
-                cursor.execute("delete from public.respostas where usuario_id = %s", (usuario["id"],))
-                removidas = cursor.rowcount
+            cursor = conexao.execute("delete from respostas where usuario_id = ?", (usuario["id"],))
+            removidas = cursor.rowcount
     except Exception as erro:
         log.warning("Falha ao limpar respostas: %s", erro)
         return jsonify({"erro": "resposta_indisponivel"}), 503
     return jsonify({"ok": True, "removidas": removidas})
 
 
-SQL_MINHAS_RESUMO = """
+SQL_MINHAS_ULTIMAS = """
 with minhas as (
-  select distinct on (r.questao_id) r.questao_id, r.acerto
-    from public.respostas r
-   where r.usuario_id = %s
-   order by r.questao_id, r.criado_em desc
+  select questao_id, acerto
+    from (
+      select questao_id, acerto,
+             row_number() over (partition by questao_id order by criado_em desc, id desc) as rn
+        from respostas
+       where usuario_id = ?
+    )
+   where rn = 1
 )
-select
-  (select count(*) from public.respostas where usuario_id = %s) as tentativas,
-  (select count(*) from minhas) as respondidas,
-  (select count(*) from minhas where acerto) as acertos,
-  (select count(*) from public.anotacoes where usuario_id = %s) as anotacoes,
-  (select max(criado_em) from public.respostas where usuario_id = %s) as ultima,
-  (select coalesce(json_agg(x order by x.n desc, x.valor), '[]'::json)
-     from (select coalesce(c.disciplina_analise, q.disciplina) as valor, count(*) as n,
-                  count(*) filter (where m.acerto) as acertos
-             from minhas m
-             join public.questoes q on q.id = m.questao_id
-             left join public.questoes_classificacao c on c.questao_id = q.id
-            group by 1) x) as por_disciplina,
-  (select coalesce(json_agg(x order by x.acertos::float / x.n desc, x.n desc), '[]'::json)
-     from (select c.topico as id, coalesce(t.nome, c.topico) as nome, count(*) as n,
-                  count(*) filter (where m.acerto) as acertos
-             from minhas m
-             join public.questoes_classificacao c on c.questao_id = m.questao_id
-             left join public.topicos t on t.id = c.topico
-            where c.topico is not null
-            group by 1, 2
-           having count(*) >= %s) x) as por_topico
 """
 
 
 @app.get("/api/minhas/resumo")
 def api_minhas_resumo() -> Response:
     usuario = usuario_atual(obrigatorio=True)
+    uid = usuario["id"]
     try:
-        linha = dict(
-            executar_sql(
-                SQL_MINHAS_RESUMO,
-                (usuario["id"], usuario["id"], usuario["id"], usuario["id"], MINIMO_TENTATIVAS_TEMA),
-                buscar=True,
-                dicionario=True,
-            )[0]
+        basicos = executar_sql(
+            SQL_MINHAS_ULTIMAS
+            + """
+            select
+              (select count(*) from respostas where usuario_id = ?) as tentativas,
+              (select count(*) from minhas) as respondidas,
+              (select coalesce(sum(acerto), 0) from minhas) as acertos,
+              (select count(*) from anotacoes where usuario_id = ?) as anotacoes,
+              (select max(criado_em) from respostas where usuario_id = ?) as ultima
+            """,
+            (uid, uid, uid, uid),
+            buscar=True,
+            dicionario=True,
+        )[0]
+        por_disciplina = executar_sql(
+            SQL_MINHAS_ULTIMAS
+            + """
+            select coalesce(c.disciplina_analise, q.disciplina) as valor,
+                   count(*) as n, coalesce(sum(m.acerto), 0) as acertos
+              from minhas m
+              join questoes q on q.id = m.questao_id
+              left join questoes_classificacao c on c.questao_id = q.id
+             group by 1
+             order by n desc, valor
+            """,
+            (uid,),
+            buscar=True,
+            dicionario=True,
+        )
+        por_topico = executar_sql(
+            SQL_MINHAS_ULTIMAS
+            + """
+            select c.topico as id, coalesce(t.nome, c.topico) as nome,
+                   count(*) as n, coalesce(sum(m.acerto), 0) as acertos
+              from minhas m
+              join questoes_classificacao c on c.questao_id = m.questao_id
+              left join topicos t on t.id = c.topico
+             where c.topico is not null
+             group by 1, 2
+            having count(*) >= ?
+             order by (cast(sum(m.acerto) as real) / count(*)) desc, count(*) desc
+            """,
+            (uid, MINIMO_TENTATIVAS_TEMA),
+            buscar=True,
+            dicionario=True,
         )
     except Exception as erro:
         log.warning("Falha ao carregar o resumo do usuário: %s", erro)
         return jsonify({"erro": "resumo_indisponivel"}), 503
 
-    if linha.get("ultima"):
-        linha["ultima"] = linha["ultima"].isoformat()
+    linha = dict(basicos)
+    linha["por_disciplina"] = [dict(item) for item in por_disciplina]
+    linha["por_topico"] = [dict(item) for item in por_topico]
     return jsonify(linha)
 
 
 SQL_MINHAS_QUESTOES = """
 with ultimas as (
-  select distinct on (questao_id) questao_id, escolha, acerto, criado_em
-    from public.respostas
-   where usuario_id = %s
-   order by questao_id, criado_em desc
+  select questao_id, escolha, acerto, criado_em
+    from (
+      select questao_id, escolha, acerto, criado_em,
+             row_number() over (partition by questao_id order by criado_em desc, id desc) as rn
+        from respostas
+       where usuario_id = ?
+    )
+   where rn = 1
 )
 select u.questao_id as id, u.escolha, u.acerto, u.criado_em,
-       left(q.enunciado, 320) as enunciado, q.banca, q.ano, q.orgao, q.gabarito,
+       substr(q.enunciado, 1, 320) as enunciado, q.banca, q.ano, q.orgao, q.gabarito,
        coalesce(c.disciplina_analise, q.disciplina) as disciplina,
        c.topico, coalesce(t.nome, c.topico) as topico_nome, c.subtopico_nome,
        c.tipo_formato as formato,
        count(*) over () as total
   from ultimas u
-  join public.questoes q on q.id = u.questao_id
-  left join public.questoes_classificacao c on c.questao_id = q.id
-  left join public.topicos t on t.id = c.topico
+  join questoes q on q.id = u.questao_id
+  left join questoes_classificacao c on c.questao_id = q.id
+  left join topicos t on t.id = c.topico
  where {filtros}
  order by u.criado_em desc
- limit %s offset %s
+ limit ? offset ?
 """
 
 
@@ -556,17 +598,17 @@ def api_minhas_questoes() -> Response:
 
     disciplina = str(request.args.get("disciplina") or "").strip()
     if disciplina:
-        filtros.append("coalesce(c.disciplina_analise, q.disciplina) = %s")
+        filtros.append("coalesce(c.disciplina_analise, q.disciplina) = ?")
         parametros.append(disciplina)
 
     topico = str(request.args.get("topico") or "").strip()
     if topico:
-        filtros.append("c.topico = %s")
+        filtros.append("c.topico = ?")
         parametros.append(topico)
 
     busca = normalizar_busca(request.args.get("busca", ""))
     if busca:
-        filtros.append("q.enunciado_busca like %s")
+        filtros.append("q.enunciado_busca like ?")
         parametros.append(f"%{busca}%")
 
     try:
@@ -594,8 +636,6 @@ def api_minhas_questoes() -> Response:
     for linha in linhas:
         item = dict(linha)
         item.pop("total", None)
-        if item.get("criado_em"):
-            item["criado_em"] = item["criado_em"].isoformat()
         itens.append(item)
 
     return jsonify(
@@ -616,15 +656,15 @@ def api_minhas_anotacoes() -> Response:
         linhas = executar_sql(
             """
             select a.questao_id as id, a.texto, a.atualizado_em,
-                   left(q.enunciado, 320) as enunciado, q.banca, q.ano, q.orgao, q.gabarito,
+                   substr(q.enunciado, 1, 320) as enunciado, q.banca, q.ano, q.orgao, q.gabarito,
                    coalesce(c.disciplina_analise, q.disciplina) as disciplina,
                    c.topico, coalesce(t.nome, c.topico) as topico_nome, c.subtopico_nome,
                    c.tipo_formato as formato
-              from public.anotacoes a
-              join public.questoes q on q.id = a.questao_id
-              left join public.questoes_classificacao c on c.questao_id = q.id
-              left join public.topicos t on t.id = c.topico
-             where a.usuario_id = %s
+              from anotacoes a
+              join questoes q on q.id = a.questao_id
+              left join questoes_classificacao c on c.questao_id = q.id
+              left join topicos t on t.id = c.topico
+             where a.usuario_id = ?
              order by a.atualizado_em desc
              limit 200
             """,
@@ -636,13 +676,7 @@ def api_minhas_anotacoes() -> Response:
         log.warning("Falha ao listar as anotações do usuário: %s", erro)
         return jsonify({"erro": "anotacoes_indisponiveis"}), 503
 
-    itens = []
-    for linha in linhas:
-        item = dict(linha)
-        if item.get("atualizado_em"):
-            item["atualizado_em"] = item["atualizado_em"].isoformat()
-        itens.append(item)
-    return jsonify({"total": len(itens), "itens": itens})
+    return jsonify({"total": len(linhas), "itens": linhas})
 
 
 @app.get("/anotacoes")
@@ -662,7 +696,7 @@ def montar_filtros(args) -> tuple[str, list]:
 
     busca = normalizar_busca(args.get("busca", ""))
     if busca:
-        condicoes.append("q.enunciado_busca like %s")
+        condicoes.append("q.enunciado_busca like ?")
         parametros.append(f"%{busca}%")
 
     for chave, coluna in (
@@ -678,12 +712,12 @@ def montar_filtros(args) -> tuple[str, list]:
     ):
         valor = str(args.get(chave) or "").strip()
         if valor:
-            condicoes.append(f"{coluna} = %s")
+            condicoes.append(f"{coluna} = ?")
             parametros.append(valor)
 
     ano = str(args.get("ano") or "").strip()
     if ano.isdigit():
-        condicoes.append("q.ano = %s")
+        condicoes.append("q.ano = ?")
         parametros.append(int(ano))
 
     if str(args.get("alta") or "") == "1":
@@ -692,97 +726,62 @@ def montar_filtros(args) -> tuple[str, list]:
     return (" and ".join(condicoes) if condicoes else "true"), parametros
 
 
-SQL_ESTATISTICAS = """
-with base as (
-  select q.id, q.ano, q.status, q.gabarito,
-         c.disciplina_analise, c.banca_canonica, c.topico, c.tipo_formato,
-         c.tipo_comando, c.incidencia_tier
-    from public.questoes q
-    join public.questoes_classificacao c on c.questao_id = q.id
-   where {filtros}
-)
-select
-  (select count(*) from base) as total,
-  (select count(*) from base where topico is not null) as especificas,
-  (select coalesce(json_agg(x order by x.n desc, x.valor), '[]'::json)
-     from (select disciplina_analise as valor, count(*) as n from base
-            where disciplina_analise is not null group by 1) x) as por_disciplina,
-  (select coalesce(json_agg(x order by x.valor), '[]'::json)
-     from (select ano as valor, count(*) as n from base
-            where ano is not null group by 1) x) as por_ano,
-  (select coalesce(json_agg(x order by x.n desc, x.valor), '[]'::json)
-     from (select banca_canonica as valor, count(*) as n from base
-            where banca_canonica is not null group by 1 limit 30) x) as por_banca,
-  (select coalesce(json_agg(x order by x.n desc, x.valor), '[]'::json)
-     from (select topico as valor, count(*) as n from base
-            where topico is not null group by 1) x) as por_topico,
-  (select coalesce(json_agg(x order by x.n desc, x.valor), '[]'::json)
-     from (select tipo_formato as valor, count(*) as n from base
-            where tipo_formato is not null group by 1) x) as por_formato,
-  (select coalesce(json_agg(x order by x.n desc, x.valor), '[]'::json)
-     from (select tipo_comando as valor, count(*) as n from base
-            where tipo_comando is not null group by 1) x) as por_comando,
-  (select coalesce(json_agg(x order by x.valor), '[]'::json)
-     from (select incidencia_tier as valor, count(*) as n from base
-            where incidencia_tier is not null group by 1) x) as por_tier
-"""
+def estatisticas_dashboard(filtros: str, parametros: list) -> dict:
+    base = "from questoes q join questoes_classificacao c on c.questao_id = q.id where " + filtros
 
-SQL_RESUMO = """
-with base as materialized (
-  select q.id, q.prova_slug, q.orgao, q.ano, q.gabarito,
-         c.banca_canonica, c.disciplina_analise, c.topico, c.tipo_formato, c.tipo_comando
-    from public.questoes q
-    join public.questoes_classificacao c on c.questao_id = q.id
-)
-select
-  count(*) as questoes,
-  count(distinct prova_slug) as provas,
-  count(distinct banca_canonica) as bancas,
-  count(distinct orgao) as orgaos,
-  min(ano) as ano_min,
-  max(ano) as ano_max,
-  count(*) filter (where coalesce(gabarito, '') <> '') as com_gabarito,
-  count(*) filter (where topico is not null) as especificas,
-  (select coalesce(json_agg(x order by x.valor), '[]'::json)
-     from (select distinct disciplina_analise as valor from base
-            where disciplina_analise is not null) x) as disciplinas,
-  (select coalesce(json_agg(x order by x.valor), '[]'::json)
-     from (select distinct banca_canonica as valor from base
-            where banca_canonica is not null) x) as bancas_lista,
-  (select coalesce(json_agg(x order by x.valor desc), '[]'::json)
-     from (select distinct ano as valor from base where ano is not null) x) as anos,
-  (select coalesce(json_agg(x order by x.valor), '[]'::json)
-     from (select distinct tipo_formato as valor from base where tipo_formato is not null) x) as formatos,
-  (select coalesce(json_agg(x order by x.valor), '[]'::json)
-     from (select distinct tipo_comando as valor from base where tipo_comando is not null) x) as comandos
-  from base
-"""
+    def contar(expressao: str, ordem: str = "n desc, valor", limite: str = "") -> list:
+        linhas = executar_sql(
+            f"select {expressao} as valor, count(*) as n {base} and {expressao} is not null "
+            f"group by 1 order by {ordem} {limite}",
+            parametros,
+            buscar=True,
+        )
+        return [{"valor": linha[0], "n": linha[1]} for linha in linhas]
+
+    linha = executar_sql(
+        f"select count(*) as total, "
+        f"coalesce(sum(case when c.topico is not null then 1 else 0 end), 0) as especificas {base}",
+        parametros,
+        buscar=True,
+    )[0]
+    return {
+        "total": linha[0],
+        "especificas": linha[1],
+        "por_disciplina": contar("c.disciplina_analise"),
+        "por_ano": contar("q.ano", ordem="valor"),
+        "por_banca": contar("c.banca_canonica", limite="limit 30"),
+        "por_topico": contar("c.topico"),
+        "por_formato": contar("c.tipo_formato"),
+        "por_comando": contar("c.tipo_comando"),
+        "por_tier": contar("c.incidencia_tier", ordem="valor"),
+    }
+
 
 SQL_TOPICOS = """
 select id, nome, grupo, n, n_corretas, score, score_norm, tier, por_ano, top_bancas, termos
-  from public.topicos
+  from topicos
  order by score desc nulls last, nome
 """
 
 SQL_SUBTOPICOS = """
 select topico_id, id, nome, n, n_corretas, score, tier, por_ano, top_bancas, termos
-  from public.subtopicos
+  from subtopicos
  order by score desc nulls last, nome
 """
 
 SQL_QUESTOES = """
 select q.id, q.banca, q.ano, q.orgao, q.disciplina, q.numero, q.status, q.gabarito,
-       left(q.enunciado, 320) as enunciado,
+       substr(q.enunciado, 1, 320) as enunciado,
        c.banca_canonica, c.uf, c.disciplina_analise, c.topico, c.subtopico, c.subtopico_nome,
        c.tipo_formato, c.tipo_comando, c.incidencia_tier, c.alta_incidencia,
        t.nome as topico_nome,
        count(*) over () as total
-  from public.questoes q
-  join public.questoes_classificacao c on c.questao_id = q.id
-  left join public.topicos t on t.id = c.topico
+  from questoes q
+  join questoes_classificacao c on c.questao_id = q.id
+  left join topicos t on t.id = c.topico
  where {filtros}
  order by q.ano desc nulls last, q.id
- limit %s offset %s
+ limit ? offset ?
 """
 
 SQL_QUESTAO = """
@@ -806,17 +805,17 @@ select q.id,
        c.subtopico_nome,
        c.tipo_formato as formato,
        c.tipo_comando as comando,
-       c.incidencia_score::float8 as incidencia_score,
+       c.incidencia_score as incidencia_score,
        c.incidencia_tier as tier,
        c.alta_incidencia,
        av.nota,
-       an.texto as anotacao
-  from public.questoes q
-  join public.questoes_classificacao c on c.questao_id = q.id
-  left join public.topicos t on t.id = c.topico
-  left join public.avaliacoes av on av.questao_id = q.id
-  left join public.anotacoes an on an.questao_id = q.id
- where q.id = %s
+       (select an.texto from anotacoes an where an.questao_id = q.id
+         order by an.atualizado_em desc limit 1) as anotacao
+  from questoes q
+  join questoes_classificacao c on c.questao_id = q.id
+  left join topicos t on t.id = c.topico
+  left join avaliacoes av on av.questao_id = q.id
+ where q.id = ?
 """
 
 _cache_dashboard: dict = {}
@@ -848,9 +847,9 @@ def topicos_com_cache() -> dict:
                     "score": float(linha[5]) if linha[5] is not None else None,
                     "score_norm": float(linha[6]) if linha[6] is not None else None,
                     "tier": linha[7],
-                    "por_ano": linha[8] or {},
-                    "top_bancas": linha[9] or [],
-                    "termos": linha[10] or [],
+                    "por_ano": json.loads(linha[8] or "{}"),
+                    "top_bancas": json.loads(linha[9] or "[]"),
+                    "termos": json.loads(linha[10] or "[]"),
                 }
                 for linha in topicos
             ],
@@ -863,9 +862,9 @@ def topicos_com_cache() -> dict:
                     "n_corretas": linha[4],
                     "score": float(linha[5]) if linha[5] is not None else None,
                     "tier": linha[6],
-                    "por_ano": linha[7] or {},
-                    "top_bancas": linha[8] or [],
-                    "termos": linha[9] or [],
+                    "por_ano": json.loads(linha[7] or "{}"),
+                    "top_bancas": json.loads(linha[8] or "[]"),
+                    "termos": json.loads(linha[9] or "[]"),
                 }
                 for linha in subtopicos
             ],
@@ -876,7 +875,39 @@ def topicos_com_cache() -> dict:
 
 def resumo_com_cache() -> dict:
     def produzir() -> dict:
-        totais = executar_sql(SQL_RESUMO, buscar=True)[0]
+        totais = executar_sql(
+            """
+            select count(*) as questoes,
+                   count(distinct q.prova_slug) as provas,
+                   count(distinct c.banca_canonica) as bancas,
+                   count(distinct q.orgao) as orgaos,
+                   min(q.ano) as ano_min,
+                   max(q.ano) as ano_max,
+                   coalesce(sum(case when coalesce(q.gabarito, '') <> '' then 1 else 0 end), 0) as com_gabarito,
+                   coalesce(sum(case when c.topico is not null then 1 else 0 end), 0) as especificas
+              from questoes q
+              join questoes_classificacao c on c.questao_id = q.id
+            """,
+            buscar=True,
+        )[0]
+
+        def distintos(coluna: str, ordem: str = "asc") -> list:
+            linhas = executar_sql(
+                f"select distinct {coluna} as valor from questoes_classificacao "
+                f"where {coluna} is not null order by valor {ordem}",
+                buscar=True,
+            )
+            return [linha[0] for linha in linhas]
+
+        anos = [
+            linha[0]
+            for linha in executar_sql(
+                "select distinct q.ano as valor from questoes q "
+                "join questoes_classificacao c on c.questao_id = q.id "
+                "where q.ano is not null order by valor desc",
+                buscar=True,
+            )
+        ]
         cabecalho = topicos_com_cache()
         return {
             "totais": {
@@ -889,11 +920,11 @@ def resumo_com_cache() -> dict:
                 "especificas": totais[7],
             },
             "opcoes": {
-                "disciplinas": totais[8],
-                "bancas": totais[9],
-                "anos": totais[10],
-                "formatos": totais[11],
-                "comandos": totais[12],
+                "disciplinas": distintos("disciplina_analise"),
+                "bancas": distintos("banca_canonica"),
+                "anos": anos,
+                "formatos": distintos("tipo_formato"),
+                "comandos": distintos("tipo_comando"),
                 "topicos": [
                     {"id": t["id"], "nome": t["nome"], "grupo": t["grupo"], "tier": t["tier"], "n": t["n"]}
                     for t in cabecalho["topicos"]
@@ -955,24 +986,10 @@ def api_dashboard_topicos() -> Response:
 def api_dashboard_estatisticas() -> Response:
     filtros, parametros = montar_filtros(request.args)
     try:
-        linha = executar_sql(SQL_ESTATISTICAS.format(filtros=filtros), parametros, buscar=True)[0]
+        return jsonify(estatisticas_dashboard(filtros, parametros))
     except Exception as erro:
         log.warning("Falha nas estatísticas do dashboard: %s", erro)
         return jsonify({"erro": "dashboard_indisponivel"}), 503
-
-    return jsonify(
-        {
-            "total": linha[0],
-            "especificas": linha[1],
-            "por_disciplina": linha[2],
-            "por_ano": linha[3],
-            "por_banca": linha[4],
-            "por_topico": linha[5],
-            "por_formato": linha[6],
-            "por_comando": linha[7],
-            "por_tier": linha[8],
-        }
-    )
 
 
 @app.get("/api/dashboard/questoes")
@@ -1022,7 +1039,13 @@ def api_dashboard_questao(questao_id: str) -> Response:
 
     questao = dict(linhas[0])
     questao["alta_incidencia"] = bool(questao.get("alta_incidencia"))
-    questao["alternativas"] = questao.get("alternativas") or {}
+    alternativas = questao.get("alternativas")
+    if isinstance(alternativas, str):
+        try:
+            alternativas = json.loads(alternativas)
+        except Exception:
+            alternativas = {}
+    questao["alternativas"] = alternativas or {}
     return jsonify(questao)
 
 
@@ -1031,8 +1054,8 @@ def api_dashboard_ids() -> Response:
     filtros, parametros = montar_filtros(request.args)
     try:
         linhas = executar_sql(
-            f"select q.id from public.questoes q "
-            f"join public.questoes_classificacao c on c.questao_id = q.id where {filtros} order by q.ano desc nulls last, q.id",
+            f"select q.id from questoes q "
+            f"join questoes_classificacao c on c.questao_id = q.id where {filtros} order by q.ano desc nulls last, q.id",
             parametros,
             buscar=True,
         )
@@ -1050,8 +1073,8 @@ def api_dashboard_export() -> Response:
             "select q.id, c.banca_canonica, q.ano, q.orgao, c.uf, c.disciplina_analise, "
             "c.topico, c.subtopico, c.subtopico_nome, c.tipo_formato, c.tipo_comando, "
             "c.incidencia_tier, c.alta_incidencia, q.status, q.gabarito, q.enunciado, q.alternativas "
-            "from public.questoes q "
-            "join public.questoes_classificacao c on c.questao_id = q.id "
+            "from questoes q "
+            "join questoes_classificacao c on c.questao_id = q.id "
             f"where {filtros} order by q.ano desc nulls last, q.id",
             parametros,
             buscar=True,
@@ -1085,7 +1108,13 @@ def api_dashboard_export() -> Response:
         ]
     )
     for linha in linhas:
-        alternativas = linha[16] or {}
+        alternativas = linha[16]
+        if isinstance(alternativas, str):
+            try:
+                alternativas = json.loads(alternativas)
+            except Exception:
+                alternativas = {}
+        alternativas = alternativas or {}
         escritor.writerow(
             [
                 linha[0],
@@ -1197,17 +1226,18 @@ def hash_token(token: str) -> str:
 
 
 def buscar_ou_criar_usuario(email: str, nome: str | None, firebase_uid: str | None) -> dict:
+    agora = agora_iso()
     linhas = executar_sql(
         """
-        insert into public.usuarios (email, nome, firebase_uid, ultimo_acesso_em)
-        values (%s, %s, %s, now())
+        insert into usuarios (email, nome, firebase_uid, criado_em, ultimo_acesso_em)
+        values (?, ?, ?, ?, ?)
         on conflict (lower(email)) do update
-           set ultimo_acesso_em = now(),
-               nome = coalesce(nullif(excluded.nome, ''), public.usuarios.nome),
-               firebase_uid = coalesce(excluded.firebase_uid, public.usuarios.firebase_uid)
+           set ultimo_acesso_em = excluded.ultimo_acesso_em,
+               nome = coalesce(nullif(excluded.nome, ''), nome),
+               firebase_uid = coalesce(excluded.firebase_uid, firebase_uid)
         returning id, email, nome
         """,
-        (email, nome, firebase_uid),
+        (email, nome, firebase_uid, agora, agora),
         buscar=True,
         dicionario=True,
     )
@@ -1280,12 +1310,14 @@ def limpar_cookie_refresh(resposta: Response) -> None:
 
 def criar_sessao(usuario_id: int) -> str:
     token = secrets.token_urlsafe(32)
+    agora = datetime.now(timezone.utc)
     executar_sql(
-        "insert into public.sessoes (usuario_id, token_hash, expira_em, user_agent) values (%s, %s, %s, %s)",
+        "insert into sessoes (usuario_id, token_hash, criado_em, expira_em, user_agent) values (?, ?, ?, ?, ?)",
         (
             usuario_id,
             hash_token(token),
-            datetime.now(timezone.utc) + TTL_REFRESH,
+            agora.isoformat(timespec="seconds"),
+            (agora + TTL_REFRESH).isoformat(timespec="seconds"),
             (request.user_agent.string or "")[:300],
         ),
     )
@@ -1345,11 +1377,11 @@ def api_auth_refresh() -> Response:
     linhas = executar_sql(
         """
         select s.id, s.usuario_id, u.email, u.nome
-          from public.sessoes s
-          join public.usuarios u on u.id = s.usuario_id
-         where s.token_hash = %s and s.revogado_em is null and s.expira_em > now()
+          from sessoes s
+          join usuarios u on u.id = s.usuario_id
+         where s.token_hash = ? and s.revogado_em is null and s.expira_em > ?
         """,
-        (hash_token(token),),
+        (hash_token(token), agora_iso()),
         buscar=True,
         dicionario=True,
     )
@@ -1360,7 +1392,7 @@ def api_auth_refresh() -> Response:
         return resposta
 
     sessao = dict(linhas[0])
-    executar_sql("update public.sessoes set revogado_em = now() where id = %s", (sessao["id"],))
+    executar_sql("update sessoes set revogado_em = ? where id = ?", (agora_iso(), sessao["id"]))
     usuario = {"id": sessao["usuario_id"], "email": sessao["email"], "nome": sessao["nome"]}
     return responder_sessao(usuario)
 
@@ -1370,8 +1402,8 @@ def api_auth_logout() -> Response:
     token = request.cookies.get(NOME_COOKIE_REFRESH, "")
     if token:
         executar_sql(
-            "update public.sessoes set revogado_em = now() where token_hash = %s and revogado_em is null",
-            (hash_token(token),),
+            "update sessoes set revogado_em = ? where token_hash = ? and revogado_em is null",
+            (agora_iso(), hash_token(token)),
         )
     resposta = jsonify({"ok": True})
     limpar_cookie_refresh(resposta)
@@ -1428,6 +1460,151 @@ def api_auth_google() -> Response:
     return responder_sessao(usuario, "Bem-vindo(a)!")
 
 
+def _json_para_script(obj) -> str:
+    """JSON seguro para embutir em <script type=application/json>."""
+    return json.dumps(obj, ensure_ascii=False).replace("</", "<\\/").replace("<!--", "<\\!--")
+
+
+STATUS_PLANO_VALIDOS = {"nao_estudado", "estudando", "estudado"}
+TAMANHO_MAX_ESTADO_PLANO = 400_000
+MAX_ANOTACAO_PLANO = 20_000
+
+
+def _sanitizar_estado_plano(corpo) -> dict:
+    if not isinstance(corpo, dict):
+        raise ValueError("Corpo inválido.")
+    progresso_bruto = corpo.get("progresso") or {}
+    anotacoes_bruto = corpo.get("anotacoes") or {}
+    if not isinstance(progresso_bruto, dict) or not isinstance(anotacoes_bruto, dict):
+        raise ValueError("Formato inválido.")
+    if len(progresso_bruto) > len(PLANO_POR_ID) or len(anotacoes_bruto) > len(PLANO_POR_ID):
+        raise ValueError("Assuntos desconhecidos.")
+    progresso = {}
+    for tid, item in progresso_bruto.items():
+        if tid not in PLANO_POR_ID or not isinstance(item, dict):
+            continue
+        status = item.get("status")
+        if status not in STATUS_PLANO_VALIDOS:
+            continue
+        try:
+            confianca = int(item.get("confianca") or 0)
+        except (TypeError, ValueError):
+            confianca = 0
+        if confianca < 0 or confianca > 5:
+            confianca = 0
+        registro = {
+            "topico_id": tid,
+            "status": status,
+            "confianca": confianca,
+            "estudado_em": str(item.get("estudado_em"))[:40] if item.get("estudado_em") else None,
+            "revisado_em": str(item.get("revisado_em"))[:40] if item.get("revisado_em") else None,
+            "atualizado_em": str(item.get("atualizado_em") or "")[:40] or agora_iso(),
+        }
+        progresso[tid] = registro
+    anotacoes = {}
+    for tid, item in anotacoes_bruto.items():
+        if tid not in PLANO_POR_ID or not isinstance(item, dict):
+            continue
+        texto = item.get("texto")
+        if not isinstance(texto, str) or not texto.strip():
+            continue
+        if len(texto) > MAX_ANOTACAO_PLANO:
+            texto = texto[:MAX_ANOTACAO_PLANO]
+        anotacoes[tid] = {
+            "texto": texto,
+            "criado_em": str(item.get("criado_em") or "")[:40] or agora_iso(),
+            "atualizado_em": str(item.get("atualizado_em") or "")[:40] or agora_iso(),
+        }
+    estado = {"progresso": progresso, "anotacoes": anotacoes}
+    if len(json.dumps(estado, ensure_ascii=False)) > TAMANHO_MAX_ESTADO_PLANO:
+        raise ValueError("Estado grande demais.")
+    return estado
+
+
+@app.get("/plano")
+def pagina_plano() -> str:
+    return render_template(
+        "plano.html",
+        meta=PLANO["meta"],
+        plano_json=_json_para_script(PLANO),
+        resumo_pratica_json=_json_para_script(RESUMO_PRATICA),
+        versao=VERSAO_ESTATICOS,
+        auth_disponivel=firebase_configurado(),
+    )
+
+
+@app.get("/api/plano/questoes/<assunto>")
+def api_plano_questoes(assunto: str) -> Response:
+    dados = MAPA_QUESTOES["assuntos"].get(assunto)
+    topico = PLANO_POR_ID.get(assunto)
+    if not dados or not topico:
+        return jsonify({"erro": "assunto_desconhecido"}), 404
+    resposta = jsonify(
+        {
+            "id": assunto,
+            "nome": topico.get("nome"),
+            "apelido": topico.get("apelido"),
+            "tipo": topico.get("tipo"),
+            "aocp": dados.get("aocp") or [],
+            "geral": dados.get("geral") or [],
+            "topicos": dados.get("topicos") or [],
+            "subtopicos": dados.get("subtopicos") or [],
+        }
+    )
+    resposta.headers["Cache-Control"] = "public, max-age=3600"
+    return resposta
+
+
+@app.get("/api/plano/estado")
+def api_plano_estado() -> Response:
+    usuario = usuario_atual(obrigatorio=True)
+    try:
+        linhas = executar_sql(
+            "select estado, atualizado_em from plano_estado where usuario_id = ?",
+            (usuario["id"],),
+            buscar=True,
+            dicionario=True,
+        )
+    except Exception as erro:
+        log.warning("Falha ao ler estado do plano: %s", erro)
+        return jsonify({"erro": "plano_indisponivel"}), 503
+    if not linhas:
+        return jsonify({"progresso": {}, "anotacoes": {}, "atualizado_em": None})
+    try:
+        estado = json.loads(linhas[0]["estado"])
+    except Exception:
+        estado = {}
+    estado["atualizado_em"] = linhas[0]["atualizado_em"]
+    estado.setdefault("progresso", {})
+    estado.setdefault("anotacoes", {})
+    return jsonify(estado)
+
+
+@app.put("/api/plano/estado")
+def api_salvar_plano_estado() -> Response:
+    usuario = usuario_atual(obrigatorio=True)
+    corpo = request.get_json(silent=True)
+    try:
+        estado = _sanitizar_estado_plano(corpo)
+    except ValueError as erro:
+        return jsonify({"erro": "estado_invalido", "mensagem": str(erro)}), 400
+    agora = agora_iso()
+    try:
+        executar_sql(
+            """
+            insert into plano_estado (usuario_id, estado, atualizado_em)
+            values (?, ?, ?)
+            on conflict (usuario_id) do update
+              set estado = excluded.estado, atualizado_em = excluded.atualizado_em
+            """,
+            (usuario["id"], json.dumps(estado, ensure_ascii=False), agora),
+        )
+    except Exception as erro:
+        log.warning("Falha ao salvar estado do plano: %s", erro)
+        return jsonify({"erro": "plano_indisponivel"}), 503
+    return jsonify({"ok": True, "atualizado_em": agora})
+
+
 @app.get("/entrar")
 def pagina_entrar() -> str:
     return render_template(
@@ -1470,6 +1647,9 @@ def comprimir_resposta(resposta: Response) -> Response:
             resposta.headers["Content-Encoding"] = "gzip"
             resposta.headers.add("Vary", "Accept-Encoding")
     return resposta
+
+
+app.after_request(comprimir_resposta)
 
 
 if __name__ == "__main__":

@@ -2,6 +2,10 @@
   "use strict";
 
   const config = JSON.parse(document.getElementById("config-app").textContent);
+  const PARAMS_URL = new URLSearchParams(window.location.search);
+  const ASSUNTO_PARAM = PARAMS_URL.get("assunto");
+  const FONTE_PARAM = PARAMS_URL.get("fonte") || "todas";
+  const INICIAR_PARAM = PARAMS_URL.get("iniciar") === "1";
   const LETRAS = ["A", "B", "C", "D", "E"];
   const TODAS = "todas";
   const NAO_AVALIADAS = "nao-avaliadas";
@@ -24,7 +28,7 @@
     "btn-remover-nota", "anotacao", "anotacao-exibida", "anotacao-texto", "anotacao-form", "anotacao-campo",
     "btn-anotacao", "btn-editar-anotacao", "btn-remover-anotacao", "btn-salvar-anotacao", "btn-cancelar-anotacao",
     "reporte", "reporte-form", "reporte-descricao", "btn-reportar", "btn-enviar-reporte", "btn-cancelar-reporte",
-    "link-anotacoes", "area-conta", "anotacao-login"
+    "link-anotacoes", "area-conta", "anotacao-login", "assunto-banner"
   ].forEach((id) => {
     el[id.replace(/-(\w)/g, (_, letra) => letra.toUpperCase())] = document.getElementById(id);
   });
@@ -66,6 +70,7 @@
   let arrastandoNota = false;
   let previaNota = 0;
   let suprimirCliqueNota = false;
+  let assuntoAtivo = null;
 
   function avisar(mensagem) {
     el.toast.textContent = mensagem;
@@ -168,6 +173,10 @@
     progresso = doServidor;
   }
 
+  function passaAssunto(questao) {
+    return !assuntoAtivo || assuntoAtivo.ids.has(questao.id);
+  }
+
   function passaDisciplina(questao) {
     return filtro.disciplina === TODAS || questao.disciplina === filtro.disciplina;
   }
@@ -192,7 +201,7 @@
   }
 
   function pool() {
-    return banco.filter((questao) => passaBase(questao) && passaDificuldade(questao));
+    return banco.filter((questao) => passaAssunto(questao) && passaBase(questao) && passaDificuldade(questao));
   }
 
   function contar(itens) {
@@ -229,7 +238,7 @@
   }
 
   function montarBancas(avisos) {
-    const base = banco.filter((questao) => passaDisciplina(questao) && passaProva(questao));
+    const base = banco.filter((questao) => passaAssunto(questao) && passaDisciplina(questao) && passaProva(questao));
     const contagem = contar(base.map((questao) => normalizar(questao.banca)));
     const opcoes = [...contagem.entries()]
       .sort((a, b) => a[0].localeCompare(b[0], "pt-BR"))
@@ -246,7 +255,7 @@
   }
 
   function montarDisciplinas(avisos) {
-    const base = banco.filter((questao) => passaBanca(questao) && passaProva(questao));
+    const base = banco.filter((questao) => passaAssunto(questao) && passaBanca(questao) && passaProva(questao));
     const contagem = contar(base.map((questao) => questao.disciplina));
     const opcoes = [...contagem.entries()]
       .sort((a, b) => a[0].localeCompare(b[0], "pt-BR"))
@@ -274,7 +283,7 @@
 
   function montarProvas(avisos) {
     const mapa = new Map();
-    banco.filter((questao) => passaDisciplina(questao) && passaBanca(questao)).forEach((questao) => {
+    banco.filter((questao) => passaAssunto(questao) && passaDisciplina(questao) && passaBanca(questao)).forEach((questao) => {
       const prova = mapa.get(questao.prova_slug) || {
         slug: questao.prova_slug,
         banca: questao.banca,
@@ -350,6 +359,78 @@
       if (!mudou) break;
     }
     montarDificuldade(avisos);
+  }
+
+  function rotuloFonte(fonte) {
+    if (fonte === "aocp") return "questões AOCP";
+    if (fonte === "geral") return "banco geral (outras bancas)";
+    return "AOCP + banco geral";
+  }
+
+  function renderizarBannerAssunto() {
+    if (!el.assuntoBanner) return;
+    if (!assuntoAtivo) {
+      el.assuntoBanner.hidden = true;
+      el.assuntoBanner.innerHTML = "";
+      return;
+    }
+    const a = assuntoAtivo;
+    const base = encodeURIComponent(a.id);
+    const opcoes = [];
+    if (a.idsAocp.size > 0) {
+      opcoes.push(`<a href="/?assunto=${base}&fonte=aocp&iniciar=1" class="${a.fonte === "aocp" ? "ativa" : ""}">AOCP (${a.idsAocp.size})</a>`);
+    }
+    if (a.idsGeral.size > 0) {
+      opcoes.push(`<a href="/?assunto=${base}&fonte=geral&iniciar=1" class="${a.fonte === "geral" ? "ativa" : ""}">Banco geral (${a.idsGeral.size})</a>`);
+    }
+    if (a.idsAocp.size > 0 && a.idsGeral.size > 0) {
+      opcoes.push(`<a href="/?assunto=${base}&fonte=todas&iniciar=1" class="${a.fonte === "todas" ? "ativa" : ""}">Todas (${a.idsAocp.size + a.idsGeral.size})</a>`);
+    }
+    el.assuntoBanner.innerHTML = `
+      <div class="assunto-banner-texto">
+        <span class="assunto-banner-rotulo">🎯 Plano de Estudos · ${esc(a.id)}</span>
+        <strong>${esc(a.nome || a.apelido || a.id)}</strong>
+        <span class="assunto-banner-meta">${a.ids.size} ${a.ids.size === 1 ? "questão" : "questões"} · ${esc(rotuloFonte(a.fonte))}</span>
+      </div>
+      <div class="assunto-banner-acoes">
+        <div class="assunto-banner-fontes" role="group" aria-label="Fonte das questões">${opcoes.join("")}</div>
+        <a class="btn btn-fantasma btn-pequeno" href="/plano#assunto/${base}">← Voltar ao plano</a>
+      </div>`;
+    el.assuntoBanner.hidden = false;
+  }
+
+  async function carregarAssuntoDoPlano() {
+    if (!ASSUNTO_PARAM) return;
+    try {
+      const dados = await buscarJson(`/api/plano/questoes/${encodeURIComponent(ASSUNTO_PARAM)}`);
+      const idsAocp = new Set((dados.aocp || []).filter((id) => porId.has(id)));
+      const idsGeral = new Set((dados.geral || []).filter((id) => porId.has(id)));
+      let fonte = FONTE_PARAM;
+      let ids;
+      if (fonte === "aocp") ids = new Set(idsAocp);
+      else if (fonte === "geral") ids = new Set(idsGeral);
+      else {
+        fonte = "todas";
+        ids = new Set([...idsAocp, ...idsGeral]);
+      }
+      if (ids.size === 0 && fonte !== "todas") {
+        if (fonte === "aocp" && idsGeral.size) {
+          fonte = "geral";
+          ids = new Set(idsGeral);
+        } else if (fonte === "geral" && idsAocp.size) {
+          fonte = "aocp";
+          ids = new Set(idsAocp);
+        }
+      }
+      if (ids.size > 0) {
+        assuntoAtivo = { id: dados.id, nome: dados.nome, apelido: dados.apelido, fonte, ids, idsAocp, idsGeral };
+        renderizarBannerAssunto();
+      } else {
+        avisar("Não há questões disponíveis para este assunto do plano.");
+      }
+    } catch (erro) {
+      avisar("Não foi possível carregar as questões deste assunto do plano.");
+    }
   }
 
   function mostrarTela(nome) {
@@ -1053,7 +1134,7 @@
   el.btnInicio.addEventListener("click", () => {
     mostrarTela("inicio");
     atualizarPainel();
-    if (window.location.search) window.history.replaceState(null, "", window.location.pathname);
+    if (window.location.search && !assuntoAtivo) window.history.replaceState(null, "", window.location.pathname);
     window.scrollTo({ top: 0, behavior: "smooth" });
   });
 
@@ -1180,7 +1261,7 @@
       if (!Array.isArray(banco) || !banco.length) throw new Error("payload vazio");
     } catch (erro) {
       el.inicioErroTexto.textContent =
-        "Não conseguimos baixar o banco de questões (são cerca de 11 MB, apenas na primeira visita). Verifique sua conexão e tente novamente.";
+        "Não conseguimos baixar o banco de questões (cerca de 3 MB comprimidos, apenas na primeira visita). Verifique sua conexão e tente novamente.";
       mostrarEstadoInicio("erro");
       return;
     }
@@ -1192,6 +1273,7 @@
     await window.AQAuth.iniciar();
     await sincronizarProgresso();
     renderizarAreaConta();
+    await carregarAssuntoDoPlano();
 
     montarEscala();
     montarFiltros();
@@ -1201,11 +1283,20 @@
     mostrarTela("inicio");
     carregarExtras();
 
-    const alvo = new URLSearchParams(window.location.search).get("questao");
+    const alvo = PARAMS_URL.get("questao");
     if (alvo && porId.has(alvo)) {
       modoRodada = "novas";
       iniciarRodada([porId.get(alvo)]);
       avisar("Revisando a questão anotada.");
+    } else if (assuntoAtivo && INICIAR_PARAM) {
+      const pendentes = pool().filter((questao) => !progresso[questao.id]);
+      if (pendentes.length) {
+        modoRodada = "novas";
+        iniciarRodada(pendentes);
+      } else if (pool().length) {
+        modoRodada = "novas";
+        iniciarRodada(pool());
+      }
     }
   }
 
