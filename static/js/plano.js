@@ -50,6 +50,7 @@
     try { salvo = JSON.parse(window.localStorage.getItem(CHAVE_ESTADO_LOCAL) || '{}') || {}; } catch (e) { salvo = {}; }
     const progresso = {};
     const anotacoes = {};
+    const itens = {};
     Object.keys(salvo.progresso || {}).forEach((tid) => {
       const p = salvo.progresso[tid];
       if (POR_ID[tid] && p && typeof p === 'object') progresso[tid] = p;
@@ -58,7 +59,19 @@
       const a = salvo.anotacoes[tid];
       if (POR_ID[tid] && a && typeof a.texto === 'string' && a.texto.trim()) anotacoes[tid] = a;
     });
-    return { progresso, anotacoes };
+    Object.keys(salvo.itens || {}).forEach((tid) => {
+      const mapa = salvo.itens[tid];
+      if (!POR_ID[tid] || !mapa || typeof mapa !== 'object') return;
+      const limpo = {};
+      Object.keys(mapa).forEach((iid) => {
+        const r = mapa[iid];
+        if (r && typeof r === 'object' && typeof r.estudado === 'boolean') {
+          limpo[iid] = { estudado: r.estudado, atualizado_em: r.atualizado_em || '' };
+        }
+      });
+      if (Object.keys(limpo).length) itens[tid] = limpo;
+    });
+    return { progresso, anotacoes, itens };
   }
 
   const estado = Object.assign(carregarEstadoLocal(), { hoje: hojeLocalISO() });
@@ -135,6 +148,24 @@
     const a = estado.anotacoes[tid];
     return a && a.texto ? a.texto : '';
   }
+  function itensEstudaveis(t) {
+    const out = [];
+    (t.roteiro || []).forEach((sec) => {
+      if (sec.tipo !== 'itens') return;
+      (sec.itens || []).forEach((it) => out.push(it));
+    });
+    return out;
+  }
+  function itemEstudado(tid, itemId) {
+    const r = (estado.itens[tid] || {})[itemId];
+    return !!(r && r.estudado);
+  }
+  function contarItens(t) {
+    const itens = itensEstudaveis(t);
+    const est = estado.itens[t.id] || {};
+    const feitos = itens.filter((it) => est[it.id] && est[it.id].estudado).length;
+    return { feitos, total: itens.length };
+  }
   function estaVencida(p) {
     return p && p.status === 'estudado' && (p.revisao_status === 'atrasada' || p.revisao_status === 'hoje');
   }
@@ -144,6 +175,9 @@
     const a = estado.anotacoes[tid];
     if (p && p.atualizado_em) cands.push(Date.parse(p.atualizado_em) || 0);
     if (a && a.atualizado_em) cands.push(Date.parse(a.atualizado_em) || 0);
+    Object.values(estado.itens[tid] || {}).forEach((r) => {
+      if (r && r.atualizado_em) cands.push(Date.parse(r.atualizado_em) || 0);
+    });
     return Math.max(0, ...cands);
   }
 
@@ -192,7 +226,19 @@
         atualizado_em: a.atualizado_em || a.criado_em,
       };
     });
-    return { progresso, anotacoes };
+    const itens = {};
+    Object.keys(estado.itens || {}).forEach((tid) => {
+      if (!POR_ID[tid]) return;
+      const mapa = estado.itens[tid] || {};
+      const limpo = {};
+      Object.keys(mapa).forEach((iid) => {
+        const r = mapa[iid];
+        if (!r || typeof r.estudado !== 'boolean') return;
+        limpo[iid] = { estudado: r.estudado, atualizado_em: r.atualizado_em || new Date().toISOString() };
+      });
+      if (Object.keys(limpo).length) itens[tid] = limpo;
+    });
+    return { progresso, anotacoes, itens };
   }
 
   function salvarEstadoLocal() {
@@ -262,7 +308,7 @@
 
   async function sincronizarAoEntrar() {
     if (!usuarioAtual) return;
-    let remoto = { progresso: {}, anotacoes: {} };
+    let remoto = { progresso: {}, anotacoes: {}, itens: {} };
     try {
       remoto = (await window.AQAuth.pedirJson('/api/plano/estado')) || {};
     } catch (e) {
@@ -295,17 +341,41 @@
       if (!b || !b.texto) { anotacoes[tid] = a; return; }
       anotacoes[tid] = ts(b.atualizado_em) >= ts(a.atualizado_em) ? b : a;
     });
+    const itens = {};
+    const idsI = new Set([...Object.keys(remoto.itens || {}), ...Object.keys(local.itens || {})]);
+    idsI.forEach((tid) => {
+      if (!POR_ID[tid]) return;
+      const a = (remoto.itens || {})[tid] || {};
+      const b = (local.itens || {})[tid] || {};
+      const chaves = new Set([...Object.keys(a), ...Object.keys(b)]);
+      const mapa = {};
+      chaves.forEach((iid) => {
+        const ra = a[iid];
+        const rb = b[iid];
+        if (!ra) { if (rb) mapa[iid] = rb; return; }
+        if (!rb) { mapa[iid] = ra; return; }
+        mapa[iid] = ts(rb.atualizado_em) >= ts(ra.atualizado_em) ? rb : ra;
+      });
+      if (Object.keys(mapa).length) itens[tid] = mapa;
+    });
     estado.progresso = progresso;
     estado.anotacoes = anotacoes;
+    estado.itens = itens;
     salvarEstadoLocal();
     renderAssuntos();
     if (abaAtiva === 'cronograma') renderCronograma();
-    if (drawerAberto) { renderBlocoProgresso(drawerAberto); atualizarRodapeDrawer(); }
+    if (drawerAberto) {
+      renderBlocoProgresso(drawerAberto);
+      atualizarRoteiroUI(drawerAberto);
+      atualizarBadgeStatusDrawer(drawerAberto);
+      atualizarRodapeDrawer();
+    }
     const remotoNormalizado = {
       progresso: remoto.progresso || {},
       anotacoes: remoto.anotacoes || {},
+      itens: remoto.itens || {},
     };
-    const mudou = JSON.stringify(remotoNormalizado) !== JSON.stringify({ progresso, anotacoes });
+    const mudou = JSON.stringify(remotoNormalizado) !== JSON.stringify({ progresso, anotacoes, itens });
     if (mudou) {
       alteracaoPendente = true;
       await enviarEstadoServidor();
@@ -580,10 +650,14 @@
     const status = p.status || 'nao_estudado';
     const nota = getNota(t.id);
     const vencida = estaVencida(p);
+    const roteiroProg = contarItens(t);
     const tags = [];
     const dots = confDotsHTML(t);
     if (dots) tags.push(dots);
     if (nota) tags.push('<span class="tag tag-nota">📝 Anotação</span>');
+    if (roteiroProg.total > 0) {
+      tags.push(`<span class="tag tag-itens" title="Itens do roteiro marcados como estudados">📋 ${roteiroProg.feitos}/${roteiroProg.total} itens</span>`);
+    }
     tags.push(`<span class="tag">🔗 ${t.fontes.length} ${t.fontes.length === 1 ? 'fonte' : 'fontes'}</span>`);
     if (status === 'estudado' && p.proxima_revisao && !vencida) tags.push(`<span class="tag">🔁 revisar em ${fmtDataCurta(p.proxima_revisao)}</span>`);
 
@@ -702,13 +776,86 @@
     toast(`Revisão de ${tid} registrada hoje`);
   }
 
+  function atualizarBadgeStatusDrawer(tid) {
+    if (drawerAberto !== tid) return;
+    const badge = $('#drawerTags .badge-status');
+    if (!badge) return;
+    const status = getProg(tid).status || 'nao_estudado';
+    badge.textContent = STATUS_LABEL[status] || status;
+    badge.className = 'badge badge-status st-' + status;
+  }
+
+  function atualizarRoteiroUI(tid) {
+    if (drawerAberto !== tid) return;
+    $$('#drawerCorpo [data-secao-roteiro]').forEach((secEl) => {
+      const checks = Array.from(secEl.querySelectorAll('input[data-item-check]'));
+      const total = checks.length;
+      const feitos = checks.filter((chk) => itemEstudado(tid, chk.dataset.itemCheck)).length;
+      checks.forEach((chk) => {
+        const feito = itemEstudado(tid, chk.dataset.itemCheck);
+        chk.checked = feito;
+        const card = chk.closest('.item-estudo');
+        if (card) card.classList.toggle('feito', feito);
+      });
+      const prog = secEl.querySelector('.roteiro-prog');
+      if (prog) prog.innerHTML = `<b>${feitos}</b> de ${total} ${total === 1 ? 'item estudado' : 'itens estudados'}`;
+      const barra = secEl.querySelector('.roteiro-barra i');
+      if (barra) barra.style.width = (total ? Math.round((feitos / total) * 100) : 0) + '%';
+    });
+  }
+
+  function marcarItemEstudado(tid, itemId, estudado) {
+    const t = POR_ID[tid];
+    if (!t) return;
+    const agora = new Date().toISOString();
+    if (!estado.itens[tid]) estado.itens[tid] = {};
+    estado.itens[tid][itemId] = { estudado: !!estudado, atualizado_em: agora };
+    salvarEstadoLocal();
+    agendarSync();
+    atualizarRoteiroUI(tid);
+    const { feitos, total } = contarItens(t);
+    const p = estado.progresso[tid] || { status: 'nao_estudado', confianca: 0 };
+    if (total > 0 && feitos === total && p.status !== 'estudado') {
+      estado.progresso[tid] = {
+        topico_id: tid,
+        status: 'estudado',
+        confianca: Number(p.confianca) || 0,
+        estudado_em: agora,
+        revisado_em: null,
+        atualizado_em: agora,
+      };
+      salvarEstadoLocal();
+      agendarSync();
+      aposMudancaEstado(tid);
+      toast(`Todos os ${total} itens estudados — ${tid} marcado como Estudado`);
+    } else if (!estudado && p.status === 'estudado' && total > 0) {
+      estado.progresso[tid] = {
+        topico_id: tid,
+        status: 'estudando',
+        confianca: Number(p.confianca) || 0,
+        estudado_em: null,
+        revisado_em: null,
+        atualizado_em: agora,
+      };
+      salvarEstadoLocal();
+      agendarSync();
+      aposMudancaEstado(tid);
+      toast(`${tid} · Estudando (item desmarcado)`);
+    } else {
+      aposMudancaEstado(tid);
+    }
+  }
+
   function aposMudancaEstado(tid) {
     renderResumo();
     renderFaixas();
     renderLista();
     if (abaAtiva === 'cronograma') renderCronograma();
     if (drawerAberto) {
-      if (tid === drawerAberto) renderBlocoProgresso(tid);
+      if (tid === drawerAberto) {
+        renderBlocoProgresso(tid);
+        atualizarBadgeStatusDrawer(tid);
+      }
       atualizarRodapeDrawer();
     }
   }
@@ -741,6 +888,8 @@
         itens.push([fmtNum(t.score), 'score']);
       }
     }
+    const roteiro = contarItens(t);
+    if (roteiro.total) itens.push([roteiro.total, 'itens no roteiro']);
     return itens.map(([v, l]) => `<div class="metrica"><b>${esc(v)}</b><span>${esc(l)}</span></div>`).join('');
   }
 
@@ -771,6 +920,45 @@
     if (t.como_cobra_html) partes.push(`<h4>Como a AOCP cobra</h4>${t.como_cobra_html}`);
     if (t.pratica_html) partes.push(`<h4>Prática recomendada</h4>${t.pratica_html}`);
     return partes.join('');
+  }
+
+  function roteiroHTML(t) {
+    return (t.roteiro || []).map((sec, si) => {
+      if (sec.tipo === 'itens') {
+        const itens = sec.itens || [];
+        const est = estado.itens[t.id] || {};
+        const feitos = itens.filter((it) => est[it.id] && est[it.id].estudado).length;
+        const total = itens.length;
+        const pct = total ? Math.round((feitos / total) * 100) : 0;
+        return `<div class="roteiro-secao" data-secao-roteiro="${si}">
+          <div class="roteiro-cab">
+            <h4>${esc(sec.titulo)}</h4>
+            <span class="roteiro-prog"><b>${feitos}</b> de ${total} ${total === 1 ? 'item estudado' : 'itens estudados'}</span>
+          </div>
+          <div class="roteiro-barra" aria-hidden="true"><i style="width:${pct}%"></i></div>
+          <div class="roteiro-itens">
+            ${itens.map((it, idx) => {
+              const feito = itemEstudado(t.id, it.id);
+              return `<div class="item-estudo${feito ? ' feito' : ''}" data-item-id="${esc(it.id)}">
+                <label class="item-check" title="${feito ? 'Desmarcar item' : 'Marcar item como estudado'}">
+                  <input type="checkbox" data-item-check="${esc(it.id)}"${feito ? ' checked' : ''} aria-label="Marcar “${esc(it.titulo)}” como estudado">
+                  <span class="item-num">${idx + 1}</span>
+                </label>
+                <div class="item-conteudo">
+                  <h5>${esc(it.titulo)}</h5>
+                  ${it.html || ''}
+                </div>
+              </div>`;
+            }).join('')}
+          </div>
+        </div>`;
+      }
+      const cls = sec.tipo === 'alerta' ? ' roteiro-alerta' : '';
+      return `<div class="roteiro-secao roteiro-texto${cls}">
+        <h4>${esc(sec.titulo)}</h4>
+        ${sec.html || ''}
+      </div>`;
+    }).join('');
   }
 
   function praticaHTML(t) {
@@ -833,8 +1021,8 @@
       </div>
 
       <div class="det-bloco cont">
-        <h3>📖 Conteúdo do plano</h3>
-        ${htmlBlocos(t)}
+        <h3>📖 Roteiro de estudo</h3>
+        ${(t.roteiro && t.roteiro.length) ? roteiroHTML(t) : htmlBlocos(t)}
       </div>
 
       <div class="det-bloco fontes">
@@ -1194,7 +1382,7 @@
 
     html.push(`<div class="guia-card larga"><h3><span class="g-ic">🔗</span> Links úteis e como usar o app</h3>
       <div class="guia-links">${g.links.map((l) => `<a class="guia-link" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${esc(l.titulo)} <span>↗</span></a>`).join('')}</div>
-      <p class="aviso" style="margin-top:12px"><b>Como usar:</b> (1) filtre por <b>Tier A</b> e estude um assunto por vez; (2) marque <b>Estudando/Estudado</b> e avalie de 1 a 5 o quanto entendeu; (3) escreva suas anotações — elas são salvas automaticamente; (4) use as <b>fontes de estudo</b> de cada assunto (links oficiais, leis, manuais e artigos) e o botão <b>Praticar questões</b> para treinar as questões AOCP e o reforço no banco geral; (5) acompanhe as revisões sugeridas e o <b>Cronograma</b> de 14 semanas; (6) exporte um backup em JSON quando quiser.</p>
+      <p class="aviso" style="margin-top:12px"><b>Como usar:</b> (1) filtre por <b>Tier A</b> e estude um assunto por vez; (2) marque cada <b>item do roteiro</b> conforme estuda — ao concluir todos, o assunto vira <b>Estudado</b> automaticamente; avalie de 1 a 5 o quanto entendeu; (3) escreva suas anotações — elas são salvas automaticamente; (4) use as <b>fontes de estudo</b> de cada assunto (links oficiais, leis, manuais e artigos) e o botão <b>Praticar questões</b> para treinar as questões AOCP e o reforço no banco geral; (5) acompanhe as revisões sugeridas e o <b>Cronograma</b> de 14 semanas; (6) exporte um backup em JSON quando quiser.</p>
       <p class="aviso"><b>Dados:</b> 30 assuntos (26 itens de Conhecimentos Específicos do Anexo III + 4 disciplinas básicas) extraídos do plano; incidência do corpus AOCP de ASB (7 provas, 283 questões, 133 específicas, 2009–2016); banco geral com 15.970 questões de outras bancas + 283 questões AOCP = 16.253 questões. O seu progresso e as anotações ficam salvos neste navegador e, com login, sincronizados com a sua conta.</p></div>`);
 
     html.push('</div>');
@@ -1351,6 +1539,21 @@
         flushNota(true);
         return;
       }
+      const itemCard = e.target.closest('.item-estudo');
+      if (itemCard && !e.target.closest('input, label, a, button')) {
+        const chk = itemCard.querySelector('input[data-item-check]');
+        if (chk) {
+          e.preventDefault();
+          const novo = !itemEstudado(tid, chk.dataset.itemCheck);
+          marcarItemEstudado(tid, chk.dataset.itemCheck, novo);
+        }
+      }
+    });
+
+    // drawer: checklist do roteiro (itens de estudo)
+    $('#drawerCorpo').addEventListener('change', (e) => {
+      const chk = e.target.closest('input[data-item-check]');
+      if (chk && drawerAberto) marcarItemEstudado(drawerAberto, chk.dataset.itemCheck, chk.checked);
     });
 
     // drawer: navegação anterior/próximo

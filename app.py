@@ -1515,7 +1515,28 @@ def _sanitizar_estado_plano(corpo) -> dict:
             "criado_em": str(item.get("criado_em") or "")[:40] or agora_iso(),
             "atualizado_em": str(item.get("atualizado_em") or "")[:40] or agora_iso(),
         }
-    estado = {"progresso": progresso, "anotacoes": anotacoes}
+    itens_bruto = corpo.get("itens") or {}
+    if not isinstance(itens_bruto, dict):
+        raise ValueError("Formato inválido.")
+    if len(itens_bruto) > len(PLANO_POR_ID):
+        raise ValueError("Assuntos desconhecidos.")
+    itens = {}
+    for tid, mapa in itens_bruto.items():
+        if tid not in PLANO_POR_ID or not isinstance(mapa, dict):
+            continue
+        limpo = {}
+        for item_id, registro in list(mapa.items())[:100]:
+            if not isinstance(item_id, str) or not item_id or len(item_id) > 64:
+                continue
+            if not isinstance(registro, dict) or not isinstance(registro.get("estudado"), bool):
+                continue
+            limpo[item_id] = {
+                "estudado": registro["estudado"],
+                "atualizado_em": str(registro.get("atualizado_em") or "")[:40] or agora_iso(),
+            }
+        if limpo:
+            itens[tid] = limpo
+    estado = {"progresso": progresso, "anotacoes": anotacoes, "itens": itens}
     if len(json.dumps(estado, ensure_ascii=False)) > TAMANHO_MAX_ESTADO_PLANO:
         raise ValueError("Estado grande demais.")
     return estado
@@ -1577,6 +1598,7 @@ def api_plano_estado() -> Response:
     estado["atualizado_em"] = linhas[0]["atualizado_em"]
     estado.setdefault("progresso", {})
     estado.setdefault("anotacoes", {})
+    estado.setdefault("itens", {})
     return jsonify(estado)
 
 

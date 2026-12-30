@@ -32,13 +32,14 @@ e estudar com um **plano de estudos integrado** (Edital nº 545/2026 · São Jos
 
 - **30 assuntos**: 26 itens de Conhecimentos Específicos do Anexo III + 4 disciplinas básicas (LP, Matemática/Raciocínio Lógico, Informática, Legislação), com conteúdo, como a AOCP cobra, pegadinhas, textos do edital, cronograma de 14 semanas e guia do certame.
 - **Fontes de estudo curadas** por assunto (125 links oficiais, leis, manuais e artigos) + busca na web.
+- **Roteiro de estudo item por item**: o conteúdo de cada assunto é organizado em seções e **itens marcáveis** (213 itens no total), com a explicação de cada ponto em tópicos objetivos. Cada seção mostra o progresso (ex.: “3 de 9 itens estudados”) e cada card de assunto exibe a contagem de itens concluídos. Ao marcar todos os itens de um assunto, ele é marcado automaticamente como **Estudado**; ao desmarcar um item de um assunto estudado, volta para **Estudando**.
 - **Progresso por assunto**: status (não estudado / estudando / estudado), confiança de 0 a 5, revisão sugerida (1, 3, 7, 15 e 30 dias conforme a confiança), anotações livres e filtros/ordenação.
 - **Praticar questões deste assunto**: cada assunto abre o app de questões já filtrado no recorte daquele item:
   - **AOCP** — questões reais da banca no histórico de ASB (2009–2016);
   - **Banco geral** — reforço com questões de outras bancas mapeadas para os tópicos/subtópicos do assunto (ou a seleção de reserva, nas básicas);
   - **Todas** — une os dois conjuntos.
   - Ex.: `/?assunto=asb-09&fonte=aocp&iniciar=1`, `/?assunto=asb-09&fonte=geral&iniciar=1`, `/?assunto=asb-09&fonte=todas&iniciar=1`.
-- **Persistência**: o progresso e as anotações do plano ficam no navegador (`localStorage`) e, quando o usuário entra na conta, são sincronizados com o servidor (importando o que já existia localmente e mesclando pelo mais recente). Sem login, tudo funciona no modo visitante.
+- **Persistência**: o progresso, os itens marcados e as anotações do plano ficam no navegador (`localStorage`) e, quando o usuário entra na conta, são sincronizados com o servidor (importando o que já existia localmente e mesclando pelo mais recente). Sem login, tudo funciona no modo visitante.
 - **Exportar backup** em JSON direto pelo navegador.
 
 ### Praticar (`/`)
@@ -172,7 +173,7 @@ O SQLite (`scripts/schema.sqlite.sql`) tem:
 | `usuarios` | contas (e-mail, nome, `firebase_uid`) |
 | `sessoes` | refresh tokens (hash, expiração, revogação) |
 | `reportes` | relatos de erro (texto opcional) |
-| `plano_estado` | estado do plano de estudos por usuário (JSON: progresso + anotações) |
+| `plano_estado` | estado do plano de estudos por usuário (JSON: progresso + anotações + itens marcados do roteiro) |
 | `meta` | controle interno (hash do seed sincronizado) |
 
 ---
@@ -181,7 +182,7 @@ O SQLite (`scripts/schema.sqlite.sql`) tem:
 
 - **Questões**: substitua `questoes.json` (mesmo formato) e rode `python scripts/gerar_payload.py` e `python scripts/gerar_banco_sqlite.py`.
 - **Plano**: os dados ficam em `plano_dados/`:
-  - `plano.json` — conteúdo dos 30 assuntos, cronograma e guia;
+  - `plano.json` — conteúdo dos 30 assuntos (incluindo o `roteiro` estruturado em seções e itens marcáveis), cronograma e guia;
   - `plano_questoes.json` — mapa assunto → IDs de questões AOCP e do banco geral;
   - `classificacao.json.gz` — classificação/incidência por questão (banco geral + AOCP);
   - `topicos.json.gz` — tópicos e subtópicos de incidência.
@@ -223,7 +224,7 @@ De conta (`Authorization: Bearer <token>`):
 | `GET/POST/DELETE /api/anotacoes[/<id>]` | anotações do usuário por questão |
 | `GET/POST/DELETE /api/minhas/respostas` | histórico de respostas (e `POST /lote` para importar o progresso local) |
 | `GET /api/minhas/resumo` · `/questoes` · `/anotacoes` | estatísticas pessoais |
-| `GET/PUT /api/plano/estado` | estado do plano de estudos (progresso + anotações) para sincronizar entre aparelhos |
+| `GET/PUT /api/plano/estado` | estado do plano de estudos (progresso + anotações + itens do roteiro) para sincronizar entre aparelhos |
 
 ---
 

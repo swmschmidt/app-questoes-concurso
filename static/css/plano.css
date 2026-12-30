@@ -479,3 +479,42 @@ kbd { font-family: var(--mono); font-size: 11px; background: #fff; border: 1px s
 .pratica-acoes .btn { font-weight: 700; text-decoration: none; }
 .pratica-acoes .btn-primario { color: #fff; }
 .pratica-nota { font-size: 12.5px; color: var(--muted); margin: 0; }
+
+/* ------------------------- roteiro de estudo (itens marcáveis) ------------------------- */
+.roteiro-secao { margin-bottom: 18px; }
+.roteiro-secao:last-child { margin-bottom: 0; }
+.roteiro-cab { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
+.roteiro-cab h4 { margin: 0; }
+.roteiro-prog { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.roteiro-prog b { color: var(--ok); font-size: 13px; }
+.roteiro-barra { height: 6px; border-radius: 99px; background: var(--bg-2); overflow: hidden; margin-bottom: 12px; }
+.roteiro-barra i { display: block; height: 100%; border-radius: 99px; background: var(--ok); transition: width .25s ease; }
+.roteiro-itens { display: flex; flex-direction: column; gap: 8px; }
+.item-estudo { display: flex; gap: 12px; align-items: flex-start; padding: 12px 14px; border: 1px solid var(--linha); border-radius: 12px; background: #fff; transition: border-color .15s, background .15s, box-shadow .15s; }
+.item-estudo:hover { border-color: var(--linha-2); box-shadow: 0 2px 8px rgba(11, 47, 71, .06); }
+.item-estudo.feito { background: #f2fbf7; border-color: #b9e0cd; }
+.item-check { display: flex; flex-direction: column; align-items: center; gap: 3px; flex: none; cursor: pointer; padding: 1px 2px; }
+.item-check input[type="checkbox"] { width: 18px; height: 18px; margin: 0; accent-color: var(--ok); cursor: pointer; }
+.item-num { font-size: 10.5px; font-weight: 800; color: var(--muted); line-height: 1; }
+.item-estudo.feito .item-num { color: var(--ok); }
+.item-conteudo { min-width: 0; flex: 1; }
+.item-conteudo h5 { margin: 0 0 4px; font-size: 14.5px; line-height: 1.35; color: var(--navy); font-weight: 800; }
+.item-estudo.feito .item-conteudo h5 { color: #0c6146; }
+.item-estudo.feito .item-conteudo h5::after { content: " ✓"; color: var(--ok); font-weight: 800; }
+.item-conteudo p { margin: 0 0 4px; font-size: 13.6px; line-height: 1.55; color: var(--tinta-2); }
+.item-conteudo p:last-child { margin-bottom: 0; }
+.item-conteudo .item-fatos { margin: 4px 0 0; padding-left: 18px; }
+.item-conteudo .item-fatos li { margin: 3px 0; font-size: 13.5px; line-height: 1.55; color: var(--tinta-2); }
+.item-conteudo .item-fatos li::marker { color: var(--teal); }
+.roteiro-texto h4 { margin: 0 0 6px; font-size: 12.5px; font-weight: 800; letter-spacing: .6px; text-transform: uppercase; color: var(--teal-esc); }
+.roteiro-texto p { margin: 0 0 6px; font-size: 13.8px; line-height: 1.6; color: var(--tinta-2); }
+.roteiro-texto p:last-child { margin-bottom: 0; }
+.roteiro-alerta { background: var(--ambar-claro); border: 1px solid #efd29e; border-radius: 10px; padding: 10px 12px; }
+.roteiro-alerta h4 { color: #865000; }
+.roteiro-alerta p { color: #6b4a10; }
+.tag-itens { background: var(--ok-claro); color: #0c6146; border-color: #b9e0cd; }
+@media (max-width: 720px) {
+  .item-estudo { padding: 10px 11px; gap: 9px; }
+  .item-check input[type="checkbox"] { width: 20px; height: 20px; }
+  .roteiro-cab { align-items: center; }
+}
