@@ -59,8 +59,8 @@
       const a = salvo.anotacoes[tid];
       if (POR_ID[tid] && a && typeof a.texto === 'string' && a.texto.trim()) anotacoes[tid] = a;
     });
-    Object.keys(salvo.itens || {}).forEach((tid) => {
-      const mapa = salvo.itens[tid];
+    Object.keys(salvo.subassuntos || {}).forEach((tid) => {
+      const mapa = salvo.subassuntos[tid];
       if (!POR_ID[tid] || !mapa || typeof mapa !== 'object') return;
       const limpo = {};
       Object.keys(mapa).forEach((iid) => {
@@ -71,7 +71,7 @@
       });
       if (Object.keys(limpo).length) itens[tid] = limpo;
     });
-    return { progresso, anotacoes, itens };
+    return { progresso, anotacoes, subassuntos: itens };
   }
 
   const estado = Object.assign(carregarEstadoLocal(), { hoje: hojeLocalISO() });
@@ -152,12 +152,12 @@
     return t.subassuntos || [];
   }
   function itemEstudado(tid, itemId) {
-    const r = (estado.itens[tid] || {})[itemId];
+    const r = (estado.subassuntos[tid] || {})[itemId];
     return !!(r && r.estudado);
   }
   function contarItens(t) {
     const itens = itensEstudaveis(t);
-    const est = estado.itens[t.id] || {};
+    const est = estado.subassuntos[t.id] || {};
     const feitos = itens.filter((it) => est[it.id] && est[it.id].estudado).length;
     return { feitos, total: itens.length };
   }
@@ -170,7 +170,7 @@
     const a = estado.anotacoes[tid];
     if (p && p.atualizado_em) cands.push(Date.parse(p.atualizado_em) || 0);
     if (a && a.atualizado_em) cands.push(Date.parse(a.atualizado_em) || 0);
-    Object.values(estado.itens[tid] || {}).forEach((r) => {
+    Object.values(estado.subassuntos[tid] || {}).forEach((r) => {
       if (r && r.atualizado_em) cands.push(Date.parse(r.atualizado_em) || 0);
     });
     return Math.max(0, ...cands);
@@ -222,9 +222,9 @@
       };
     });
     const itens = {};
-    Object.keys(estado.itens || {}).forEach((tid) => {
+    Object.keys(estado.subassuntos || {}).forEach((tid) => {
       if (!POR_ID[tid]) return;
-      const mapa = estado.itens[tid] || {};
+      const mapa = estado.subassuntos[tid] || {};
       const limpo = {};
       Object.keys(mapa).forEach((iid) => {
         const r = mapa[iid];
@@ -233,7 +233,7 @@
       });
       if (Object.keys(limpo).length) itens[tid] = limpo;
     });
-    return { progresso, anotacoes, itens };
+    return { progresso, anotacoes, subassuntos: itens };
   }
 
   function salvarEstadoLocal() {
@@ -303,7 +303,7 @@
 
   async function sincronizarAoEntrar() {
     if (!usuarioAtual) return;
-    let remoto = { progresso: {}, anotacoes: {}, itens: {} };
+    let remoto = { progresso: {}, anotacoes: {}, subassuntos: {} };
     try {
       remoto = (await window.AQAuth.pedirJson('/api/plano/estado')) || {};
     } catch (e) {
@@ -337,11 +337,11 @@
       anotacoes[tid] = ts(b.atualizado_em) >= ts(a.atualizado_em) ? b : a;
     });
     const itens = {};
-    const idsI = new Set([...Object.keys(remoto.itens || {}), ...Object.keys(local.itens || {})]);
+    const idsI = new Set([...Object.keys(remoto.subassuntos || {}), ...Object.keys(local.subassuntos || {})]);
     idsI.forEach((tid) => {
       if (!POR_ID[tid]) return;
-      const a = (remoto.itens || {})[tid] || {};
-      const b = (local.itens || {})[tid] || {};
+      const a = (remoto.subassuntos || {})[tid] || {};
+      const b = (local.subassuntos || {})[tid] || {};
       const chaves = new Set([...Object.keys(a), ...Object.keys(b)]);
       const mapa = {};
       chaves.forEach((iid) => {
@@ -355,7 +355,7 @@
     });
     estado.progresso = progresso;
     estado.anotacoes = anotacoes;
-    estado.itens = itens;
+    estado.subassuntos = itens;
     salvarEstadoLocal();
     renderAssuntos();
     if (abaAtiva === 'cronograma') renderCronograma();
@@ -368,9 +368,9 @@
     const remotoNormalizado = {
       progresso: remoto.progresso || {},
       anotacoes: remoto.anotacoes || {},
-      itens: remoto.itens || {},
+      subassuntos: remoto.subassuntos || {},
     };
-    const mudou = JSON.stringify(remotoNormalizado) !== JSON.stringify({ progresso, anotacoes, itens });
+    const mudou = JSON.stringify(remotoNormalizado) !== JSON.stringify({ progresso, anotacoes, subassuntos: itens });
     if (mudou) {
       alteracaoPendente = true;
       await enviarEstadoServidor();
@@ -803,8 +803,8 @@
     const t = POR_ID[tid];
     if (!t) return;
     const agora = new Date().toISOString();
-    if (!estado.itens[tid]) estado.itens[tid] = {};
-    estado.itens[tid][itemId] = { estudado: !!estudado, atualizado_em: agora };
+    if (!estado.subassuntos[tid]) estado.subassuntos[tid] = {};
+    estado.subassuntos[tid][itemId] = { estudado: !!estudado, atualizado_em: agora };
     salvarEstadoLocal();
     agendarSync();
     atualizarRoteiroUI(tid);
@@ -920,7 +920,7 @@
   function subassuntosHTML(t) {
     const subs = t.subassuntos || [];
     if (!subs.length) return '';
-    const est = estado.itens[t.id] || {};
+    const est = estado.subassuntos[t.id] || {};
     const feitos = subs.filter((s) => est[s.id] && est[s.id].estudado).length;
     const total = subs.length;
     const pct = total ? Math.round((feitos / total) * 100) : 0;
@@ -930,6 +930,21 @@
       const pontosHTML = pontos.length
         ? `<ul class="item-fatos">${pontos.map((p) => `<li>${p}</li>`).join('')}</ul>`
         : '';
+      const detalhes = (s.detalhes || []).filter((d) => d && d.titulo);
+      const detalhesHTML = detalhes.length
+        ? `<details class="item-detalhes">
+            <summary>Ver conteúdo detalhado (${detalhes.length} ${detalhes.length === 1 ? 'tema' : 'temas'})</summary>
+            <div class="item-detalhes-corpo">
+              ${detalhes.map((d) => {
+                const dp = (d.pontos || []).filter((p) => p && String(p).trim());
+                return `<div class="detalhe-tema">
+                  <h6>${esc(d.titulo)}</h6>
+                  ${dp.length ? `<ul class="item-fatos">${dp.map((p) => `<li>${p}</li>`).join('')}</ul>` : ''}
+                </div>`;
+              }).join('')}
+            </div>
+          </details>`
+        : '';
       return `<div class="item-estudo${feito ? ' feito' : ''}" data-item-id="${esc(s.id)}">
         <label class="item-check" title="${feito ? 'Desmarcar sub-assunto' : 'Marcar sub-assunto como estudado'}">
           <input type="checkbox" data-item-check="${esc(s.id)}"${feito ? ' checked' : ''} aria-label="Marcar sub-assunto “${esc(s.titulo)}” como estudado">
@@ -938,6 +953,7 @@
         <div class="item-conteudo">
           <h5>${esc(s.titulo)}</h5>
           ${pontosHTML}
+          ${detalhesHTML}
         </div>
       </div>`;
     }).join('');
@@ -1541,7 +1557,7 @@
         return;
       }
       const itemCard = e.target.closest('.item-estudo');
-      if (itemCard && !e.target.closest('input, label, a, button')) {
+      if (itemCard && (e.target.closest('h5') || e.target === itemCard)) {
         const chk = itemCard.querySelector('input[data-item-check]');
         if (chk) {
           e.preventDefault();

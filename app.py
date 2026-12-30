@@ -1515,7 +1515,7 @@ def _sanitizar_estado_plano(corpo) -> dict:
             "criado_em": str(item.get("criado_em") or "")[:40] or agora_iso(),
             "atualizado_em": str(item.get("atualizado_em") or "")[:40] or agora_iso(),
         }
-    itens_bruto = corpo.get("itens") or {}
+    itens_bruto = corpo.get("subassuntos") or {}
     if not isinstance(itens_bruto, dict):
         raise ValueError("Formato inválido.")
     if len(itens_bruto) > len(PLANO_POR_ID):
@@ -1536,7 +1536,7 @@ def _sanitizar_estado_plano(corpo) -> dict:
             }
         if limpo:
             itens[tid] = limpo
-    estado = {"progresso": progresso, "anotacoes": anotacoes, "itens": itens}
+    estado = {"progresso": progresso, "anotacoes": anotacoes, "subassuntos": itens}
     if len(json.dumps(estado, ensure_ascii=False)) > TAMANHO_MAX_ESTADO_PLANO:
         raise ValueError("Estado grande demais.")
     return estado
@@ -1598,7 +1598,7 @@ def api_plano_estado() -> Response:
     estado["atualizado_em"] = linhas[0]["atualizado_em"]
     estado.setdefault("progresso", {})
     estado.setdefault("anotacoes", {})
-    estado.setdefault("itens", {})
+    estado.setdefault("subassuntos", {})
     return jsonify(estado)
 
 

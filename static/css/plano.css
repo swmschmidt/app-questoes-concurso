@@ -515,6 +515,15 @@ kbd { font-family: var(--mono); font-size: 11px; background: #fff; border: 1px s
 .tag-itens { background: var(--ok-claro); color: #0c6146; border-color: #b9e0cd; }
 .estudo-obs { margin-top: 16px; padding-top: 14px; border-top: 1px dashed var(--linha); display: flex; flex-direction: column; gap: 12px; }
 .estudo-obs .roteiro-secao { margin-bottom: 0; }
+.item-detalhes { margin-top: 8px; border-top: 1px dashed var(--linha); padding-top: 8px; }
+.item-detalhes summary { cursor: pointer; font-size: 12.5px; font-weight: 700; color: var(--teal-esc); list-style: none; display: flex; align-items: center; gap: 6px; }
+.item-detalhes summary::-webkit-details-marker { display: none; }
+.item-detalhes summary::before { content: "▸"; font-size: 11px; transition: transform .15s; display: inline-block; }
+.item-detalhes[open] summary::before { transform: rotate(90deg); }
+.item-detalhes-corpo { margin-top: 8px; display: flex; flex-direction: column; gap: 10px; }
+.detalhe-tema h6 { margin: 0 0 3px; font-size: 13.5px; font-weight: 800; color: var(--navy); }
+.detalhe-tema .item-fatos { margin: 0; padding-left: 18px; }
+.detalhe-tema .item-fatos li { font-size: 13.2px; }
 @media (max-width: 720px) {
   .item-estudo { padding: 10px 11px; gap: 9px; }
   .item-check input[type="checkbox"] { width: 20px; height: 20px; }
